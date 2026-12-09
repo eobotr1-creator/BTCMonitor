@@ -202,7 +202,7 @@ class MainActivity : Activity() {
         price.text = if (currentPrice == "Загрузка...") {
             currentPrice
         } else {
-            "$$currentPrice"
+            "\$$currentPrice"
         }
 
         val percent = currentPercent.toDoubleOrNull() ?: 0.0
