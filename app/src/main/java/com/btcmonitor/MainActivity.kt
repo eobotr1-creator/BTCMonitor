@@ -1,4 +1,3 @@
-
 package com.btcmonitor
 
 import android.app.Activity
@@ -14,6 +13,8 @@ import android.provider.Settings
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.text.SpannableStringBuilder
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -187,32 +188,20 @@ class MainActivity : Activity() {
             setPadding(0, dp(12), 0, dp(12))
         }
 
-        val chartTitle = TextView(this).apply {
-            text = "BTC/USDT — свечной график"
-            textSize = 19f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, dp(8))
-        }
-
-        val candleInfo = TextView(this).apply {
-            text = "Свечи 3 минуты • История до 24 часов"
-            textSize = 14f
-            setTextColor(Color.LTGRAY)
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(8))
-        }
-
         levelsView = TextView(this).apply {
             text =
                 "BINANCE — SUPPORT / RESISTANCE\n" +
-                "5м:  S1 —   S2 —   | R1 —   R2 —\n" +
-                "15м: S1 —   S2 —   | R1 —   R2 —\n" +
-                "1ч:  S1 —   S2 —   | R1 —   R2 —"
+                "5м:  S1 —   S2 —\n" +
+                "     R1 —   R2 —\n" +
+                "15м: S1 —   S2 —\n" +
+                "     R1 —   R2 —\n" +
+                "1ч:  S1 —   S2 —\n" +
+                "     R1 —   R2 —"
 
-            textSize = 13f
+            textSize = 15f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
+            setLineSpacing(dp(2).toFloat(), 1f)
             setPadding(0, dp(8), 0, dp(10))
         }
 
@@ -221,14 +210,6 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(280)
             )
-        }
-
-        val chartHint = TextView(this).apply {
-            text = "Проведи пальцем для прокрутки • Два пальца для масштаба"
-            textSize = 12f
-            setTextColor(Color.LTGRAY)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, dp(8))
         }
 
         settingsPanel = LinearLayout(this).apply {
@@ -308,11 +289,8 @@ class MainActivity : Activity() {
         root.addView(priceView)
         root.addView(changeView)
         root.addView(statusView)
-        root.addView(chartTitle)
-        root.addView(candleInfo)
         root.addView(levelsView)
         root.addView(chartView)
-        root.addView(chartHint)
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(dark)
@@ -729,11 +707,56 @@ class MainActivity : Activity() {
                 return@post
             }
 
-            levelsView.text =
-                "BINANCE — SUPPORT / RESISTANCE\n" +
-                "5м:  ${results["5m"] ?: "—"}\n" +
-                "15м: ${results["15m"] ?: "—"}\n" +
-                "1ч:  ${results["1h"] ?: "—"}"
+            val display = SpannableStringBuilder()
+
+            fun appendColored(
+                value: String,
+                color: Int
+            ) {
+                val start = display.length
+                display.append(value)
+                val end = display.length
+
+                display.setSpan(
+                    ForegroundColorSpan(color),
+                    start,
+                    end,
+                    SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+
+            val green = Color.rgb(0, 220, 130)
+            val red = Color.rgb(255, 75, 85)
+
+            appendColored(
+                "BINANCE — SUPPORT / RESISTANCE",
+                Color.WHITE
+            )
+
+            fun appendInterval(
+                label: String,
+                interval: String
+            ) {
+                val raw = results[interval] ?: "—"
+                val parts = raw.split("|", limit = 2)
+
+                val support = parts.getOrNull(0)?.trim() ?: "—"
+                val resistance = parts.getOrNull(1)?.trim() ?: "R1 — R2 —"
+
+                display.append("\n")
+                appendColored("$label:  ", Color.WHITE)
+                appendColored(support, green)
+
+                display.append("\n")
+                appendColored("     ", Color.WHITE)
+                appendColored(resistance, red)
+            }
+
+            appendInterval("5м", "5m")
+            appendInterval("15м", "15m")
+            appendInterval("1ч", "1h")
+
+            levelsView.text = display
         }
     }
 
