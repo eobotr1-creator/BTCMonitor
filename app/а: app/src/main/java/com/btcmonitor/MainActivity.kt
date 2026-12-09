@@ -22,6 +22,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
 
     private val handler = Handler(Looper.getMainLooper())
+
     private val client = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
@@ -29,7 +30,6 @@ class MainActivity : Activity() {
     private var socket: WebSocket? = null
     private var currentPrice = "Загрузка..."
     private var currentPercent = "0.00"
-    private var connected = false
 
     private val preferences by lazy {
         getSharedPreferences("btc_settings", MODE_PRIVATE)
@@ -40,11 +40,16 @@ class MainActivity : Activity() {
             price.text = if (currentPrice == "Загрузка...") {
                 currentPrice
             } else {
-                "$$currentPrice"
+                "\$$currentPrice"
             }
 
             val percent = currentPercent.toDoubleOrNull() ?: 0.0
-            change.text = String.format("%+.2f%% за 24 часа", percent)
+
+            change.text = String.format(
+                "%+.2f%% за 24 часа",
+                percent
+            )
+
             change.setTextColor(
                 if (percent >= 0) Color.GREEN else Color.RED
             )
@@ -107,13 +112,19 @@ class MainActivity : Activity() {
         layout.addView(notificationTitle)
 
         listOf(5, 15, 30, 60).forEach { minutes ->
+
             val notificationSwitch = Switch(this).apply {
                 text = "Уведомления каждые $minutes минут"
                 textSize = 16f
                 setTextColor(Color.WHITE)
-                isChecked = preferences.getBoolean("notify_$minutes", false)
+
+                isChecked = preferences.getBoolean(
+                    "notify_$minutes",
+                    false
+                )
 
                 setOnCheckedChangeListener { _, checked ->
+
                     preferences.edit()
                         .putBoolean("notify_$minutes", checked)
                         .apply()
@@ -133,7 +144,11 @@ class MainActivity : Activity() {
             text = "Звук уведомлений"
             textSize = 16f
             setTextColor(Color.WHITE)
-            isChecked = preferences.getBoolean("sound_enabled", true)
+
+            isChecked = preferences.getBoolean(
+                "sound_enabled",
+                true
+            )
 
             setOnCheckedChangeListener { _, checked ->
                 preferences.edit()
@@ -152,6 +167,45 @@ class MainActivity : Activity() {
         layout.addView(refresh)
 
         setContentView(layout)
+
+        // Восстанавливаем включённые уведомления
+        listOf(5, 15, 30, 60).forEach { minutes ->
+            if (preferences.getBoolean("notify_$minutes", false)) {
+                AlarmScheduler.schedule(this, minutes)
+            }
+        }
+
+        // Запрашиваем разрешение на уведомления
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission(
+                    android.Manifest.permission.POST_NOTIFICATIONS
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(
+                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                    100
+                )
+            }
+        }
+
+        // Проверяем разрешение на точные будильники
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            val alarmManager = getSystemService(
+                android.app.AlarmManager::class.java
+            )
+
+            if (!alarmManager.canScheduleExactAlarms()) {
+                val intent = android.content.Intent(
+                    android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM
+                )
+
+                intent.data = android.net.Uri.parse(
+                    "package:$packageName"
+                )
+
+                startActivity(intent)
+            }
+        }
 
         handler.post(displayTask)
         connect()
@@ -174,7 +228,6 @@ class MainActivity : Activity() {
                     webSocket: WebSocket,
                     response: okhttp3.Response
                 ) {
-                    connected = true
                     runOnUiThread {
                         status.text = "Подключено к Binance"
                     }
@@ -197,18 +250,9 @@ class MainActivity : Activity() {
                     t: Throwable,
                     response: okhttp3.Response?
                 ) {
-                    connected = false
                     runOnUiThread {
                         status.text = "Нет соединения. Нажми подключить заново."
                     }
-                }
-
-                override fun onClosed(
-                    webSocket: WebSocket,
-                    code: Int,
-                    reason: String
-                ) {
-                    connected = false
                 }
             }
         )
