@@ -1,3 +1,4 @@
+
 package com.btcmonitor
 
 import android.app.Activity
@@ -168,10 +169,10 @@ class MainActivity : Activity() {
 
         priceView = TextView(this).apply {
             text = "Загрузка курса..."
-            textSize = 34f
+            textSize = 42f
             setTextColor(Color.rgb(255, 190, 50))
             gravity = Gravity.CENTER
-            setPadding(0, dp(22), 0, dp(8))
+            setPadding(0, dp(12), 0, dp(8))
         }
 
         changeView = TextView(this).apply {
@@ -208,7 +209,7 @@ class MainActivity : Activity() {
         chartView = CandleChartView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(280)
+                dp(440)
             )
         }
 
@@ -289,8 +290,8 @@ class MainActivity : Activity() {
         root.addView(priceView)
         root.addView(changeView)
         root.addView(statusView)
-        root.addView(levelsView)
         root.addView(chartView)
+        root.addView(levelsView)
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(dark)
@@ -310,7 +311,7 @@ class MainActivity : Activity() {
 
             view.setPadding(
                 originalLeft,
-                originalTop + bars.top,
+                originalTop + bars.top + dp(42),
                 originalRight,
                 originalBottom + bars.bottom
             )
@@ -757,6 +758,25 @@ class MainActivity : Activity() {
             appendInterval("1ч", "1h")
 
             levelsView.text = display
+
+            val fiveMinute = results["5m"] ?: ""
+
+            fun extractLevel(name: String): Double? {
+                val match = Regex(
+                    name + "\\s+([0-9,]+\\.?[0-9]*)"
+                ).find(fiveMinute) ?: return null
+
+                return match.groupValues[1]
+                    .replace(",", "")
+                    .toDoubleOrNull()
+            }
+
+            chartView.setLevels(
+                extractLevel("S1"),
+                extractLevel("S2"),
+                extractLevel("R1"),
+                extractLevel("R2")
+            )
         }
     }
 
@@ -838,6 +858,15 @@ class MainActivity : Activity() {
         priceView.text =
             String.format(Locale.US, "$%,.2f", currentPrice)
 
+        val candleDirection = candles.lastOrNull()?.let {
+            currentPrice >= it.open
+        } ?: (currentPercent >= 0.0)
+
+        priceView.setTextColor(
+            if (candleDirection) Color.rgb(0, 220, 130)
+            else Color.rgb(255, 75, 85)
+        )
+
         changeView.text =
             String.format(
                 Locale.US,
@@ -903,12 +932,12 @@ private class CandleChartView(
     }
 
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.LTGRAY
+        color = Color.WHITE
         textSize = 11f * resources.displayMetrics.scaledDensity
     }
 
     private val priceLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.BLACK
+        color = Color.WHITE
         textSize = 10f * resources.displayMetrics.scaledDensity
         textAlign = Paint.Align.CENTER
         typeface = android.graphics.Typeface.create(
@@ -919,11 +948,40 @@ private class CandleChartView(
 
     private val priceLabelBackgroundPaint =
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = Color.rgb(24, 35, 48)
             style = Paint.Style.FILL
         }
 
+    private val levelLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeWidth = 1.8f
+        style = Paint.Style.STROKE
+    }
+
+    private val levelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 10f * resources.displayMetrics.scaledDensity
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+
     private var values: List<Candle> = emptyList()
+
+    private var support1: Double? = null
+    private var support2: Double? = null
+    private var resistance1: Double? = null
+    private var resistance2: Double? = null
+
+    fun setLevels(
+        s1: Double?,
+        s2: Double?,
+        r1: Double?,
+        r2: Double?
+    ) {
+        support1 = s1
+        support2 = s2
+        resistance1 = r1
+        resistance2 = r2
+        invalidate()
+    }
 
     private var visibleCount = 480
     private var offsetFromLatest = 0f
@@ -1057,6 +1115,47 @@ private class CandleChartView(
                 (bottom - top)
         }
 
+        fun drawLevel(
+            value: Double?,
+            color: Int,
+            label: String
+        ) {
+            if (
+                value == null ||
+                value < minPrice ||
+                value > maxPrice
+            ) return
+
+            val levelY = y(value)
+            levelLinePaint.color = color
+
+            canvas.drawLine(
+                left,
+                levelY,
+                right,
+                levelY,
+                levelLinePaint
+            )
+
+            val tag = label + " " +
+                String.format(Locale.US, "%.2f", value)
+
+            canvas.drawText(
+                tag,
+                left + 5f,
+                (levelY - 5f).coerceAtLeast(top + 12f),
+                levelTextPaint
+            )
+        }
+
+        val darkGreen = Color.rgb(0, 100, 48)
+        val darkMaroon = Color.rgb(105, 20, 38)
+
+        drawLevel(support1, darkGreen, "S1")
+        drawLevel(resistance1, darkGreen, "R1")
+        drawLevel(support2, darkMaroon, "S2")
+        drawLevel(resistance2, darkMaroon, "R2")
+
         shown.forEachIndexed { index, candle ->
 
             val x = left +
@@ -1168,13 +1267,6 @@ private class CandleChartView(
             drawPriceLabel(index, shown[index].low, false)
         }
 
-        val hours = shown.size * 3 / 60
-
-        canvas.drawText(
-            "BTC/USDT • 3m • около $hours ч",
-            left + 4f,
-            height - 7f,
-            textPaint
-        )
+        // Подпись таймфрейма убрана для увеличения графика.
     }
 }
