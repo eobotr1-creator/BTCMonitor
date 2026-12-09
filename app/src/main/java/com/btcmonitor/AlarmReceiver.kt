@@ -1,1 +1,139 @@
 
+package com.btcmonitor
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.media.RingtoneManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+class AlarmReceiver : BroadcastReceiver() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val minutes = intent.getIntExtra(AlarmScheduler.EXTRA_MINUTES, 0)
+        if (minutes <= 0) return
+
+        val pendingResult = goAsync()
+
+        Thread {
+            try {
+                val client = OkHttpClient.Builder()
+                    .callTimeout(15, TimeUnit.SECONDS)
+                    .build()
+
+                val request = Request.Builder()
+                    .url("https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT")
+                    .build()
+
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use
+
+                    val json = JSONObject(response.body?.string() ?: return@use)
+                    val price = json.getString("price").toDouble()
+                    showNotification(context, minutes, price)
+                }
+            } catch (_: Exception) {
+                // Ошибка сети: уведомление о цене не отправляется.
+            } finally {
+                val prefs = context.getSharedPreferences(
+                    "btc_settings",
+                    Context.MODE_PRIVATE
+                )
+
+                if (prefs.getBoolean("notify_$minutes", false)) {
+                    AlarmScheduler.schedule(context, minutes)
+                }
+
+                pendingResult.finish()
+            }
+        }.start()
+    }
+
+    private fun showNotification(context: Context, minutes: Int, price: Double) {
+        val prefs = context.getSharedPreferences(
+            "btc_settings",
+            Context.MODE_PRIVATE
+        )
+        val soundEnabled = prefs.getBoolean("sound_enabled", true)
+
+        val channelId = if (soundEnabled) CHANNEL_SOUND else CHANNEL_SILENT
+        createChannels(context)
+
+        val openApp = PendingIntent.getActivity(
+            context,
+            100,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val formattedPrice = String.format("%,.2f", price)
+
+        val notification = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setContentTitle("BTC Monitor")
+            .setContentText("BTC/USDT: \$${formattedPrice}")
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText(
+                        "Текущий курс Bitcoin: \$${formattedPrice}\nИнтервал: $minutes мин."
+                    )
+            )
+            .setContentIntent(openApp)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(minutes, notification)
+        } catch (_: SecurityException) {
+            // Нет разрешения на уведомления.
+        }
+    }
+
+    private fun createChannels(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(
+                Context.NOTIFICATION_SERVICE
+            ) as NotificationManager
+
+            val soundChannel = NotificationChannel(
+                CHANNEL_SOUND,
+                "Уведомления с звуком",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Уведомления о курсе Bitcoin со звуком"
+                setSound(
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+                    null
+                )
+            }
+
+            val silentChannel = NotificationChannel(
+                CHANNEL_SILENT,
+                "Уведомления без звука",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Уведомления о курсе Bitcoin без звука"
+                setSound(null, null)
+                enableVibration(false)
+            }
+
+            manager.createNotificationChannel(soundChannel)
+            manager.createNotificationChannel(silentChannel)
+        }
+    }
+
+    companion object {
+        private const val CHANNEL_SOUND = "btc_price_sound"
+        private const val CHANNEL_SILENT = "btc_price_silent"
+    }
+}
