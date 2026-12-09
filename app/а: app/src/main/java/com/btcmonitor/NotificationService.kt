@@ -1,4 +1,3 @@
-
 package com.btcmonitor
 
 import android.app.Notification
@@ -13,7 +12,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import okio.ByteString
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
