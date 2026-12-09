@@ -1,3 +1,4 @@
+
 package com.btcmonitor
 
 import android.app.Activity
@@ -7,24 +8,48 @@ import android.os.Looper
 import android.graphics.Color
 import android.view.Gravity
 import android.widget.*
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.json.JSONObject
-import java.net.URL
-import kotlin.concurrent.thread
+import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
 
     private lateinit var price: TextView
     private lateinit var change: TextView
     private lateinit var status: TextView
+
     private val handler = Handler(Looper.getMainLooper())
+    private val client = OkHttpClient.Builder()
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
 
-    private var interval = 5
-    private var notificationsEnabled = true
+    private var socket: WebSocket? = null
+    private var currentPrice = "Загрузка..."
+    private var currentPercent = "0.00"
+    private var connected = false
 
-    private val updateTask = object : Runnable {
+    private val preferences by lazy {
+        getSharedPreferences("btc_settings", MODE_PRIVATE)
+    }
+
+    private val displayTask = object : Runnable {
         override fun run() {
-            loadPrice()
-            handler.postDelayed(this, interval * 60 * 1000L)
+            price.text = if (currentPrice == "Загрузка...") {
+                currentPrice
+            } else {
+                "$$currentPrice"
+            }
+
+            val percent = currentPercent.toDoubleOrNull() ?: 0.0
+            change.text = String.format("%+.2f%% за 24 часа", percent)
+            change.setTextColor(
+                if (percent >= 0) Color.GREEN else Color.RED
+            )
+
+            handler.postDelayed(this, 1000)
         }
     }
 
@@ -60,105 +85,139 @@ class MainActivity : Activity() {
         }
 
         status = TextView(this).apply {
-            text = "Подключение..."
+            text = "Подключение к Binance..."
             textSize = 14f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
             setPadding(0, 20, 0, 20)
         }
 
-        val intervalTitle = TextView(this).apply {
-            text = "Интервал обновления:"
+        val notificationTitle = TextView(this).apply {
+            text = "УВЕДОМЛЕНИЯ О КУРСЕ"
             textSize = 18f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-        }
-
-        val intervals = RadioGroup(this).apply {
-            orientation = RadioGroup.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-
-        listOf(5, 15, 30, 60).forEach { minutes ->
-            val radio = RadioButton(this).apply {
-                text = "${minutes}м"
-                textSize = 14f
-                setTextColor(Color.WHITE)
-                id = minutes
-            }
-            intervals.addView(radio)
-        }
-
-        intervals.check(5)
-
-        intervals.setOnCheckedChangeListener { _, id ->
-            interval = id
-            handler.removeCallbacks(updateTask)
-            handler.post(updateTask)
-        }
-
-        val notification = Switch(this).apply {
-            text = "Уведомления"
-            textSize = 18f
-            setTextColor(Color.WHITE)
-            isChecked = true
-            setOnCheckedChangeListener { _, checked ->
-                notificationsEnabled = checked
-            }
-        }
-
-        val refresh = Button(this).apply {
-            text = "ОБНОВИТЬ КУРС"
-            setOnClickListener { loadPrice() }
+            setPadding(0, 25, 0, 10)
         }
 
         layout.addView(title)
         layout.addView(price)
         layout.addView(change)
         layout.addView(status)
-        layout.addView(intervalTitle)
-        layout.addView(intervals)
-        layout.addView(notification)
+        layout.addView(notificationTitle)
+
+        listOf(5, 15, 30, 60).forEach { minutes ->
+            val notificationSwitch = Switch(this).apply {
+                text = "Уведомления каждые $minutes минут"
+                textSize = 16f
+                setTextColor(Color.WHITE)
+                isChecked = preferences.getBoolean("notify_$minutes", false)
+
+                setOnCheckedChangeListener { _, checked ->
+                    preferences.edit()
+                        .putBoolean("notify_$minutes", checked)
+                        .apply()
+
+                    if (checked) {
+                        AlarmScheduler.schedule(this@MainActivity, minutes)
+                    } else {
+                        AlarmScheduler.cancel(this@MainActivity, minutes)
+                    }
+                }
+            }
+
+            layout.addView(notificationSwitch)
+        }
+
+        val soundSwitch = Switch(this).apply {
+            text = "Звук уведомлений"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            isChecked = preferences.getBoolean("sound_enabled", true)
+
+            setOnCheckedChangeListener { _, checked ->
+                preferences.edit()
+                    .putBoolean("sound_enabled", checked)
+                    .apply()
+            }
+        }
+
+        layout.addView(soundSwitch)
+
+        val refresh = Button(this).apply {
+            text = "ПОДКЛЮЧИТЬ ЗАНОВО"
+            setOnClickListener { connect() }
+        }
+
         layout.addView(refresh)
 
         setContentView(layout)
-        loadPrice()
-        handler.postDelayed(updateTask, interval * 60 * 1000L)
+
+        handler.post(displayTask)
+        connect()
     }
 
-    private fun loadPrice() {
-        status.text = "Обновление данных..."
+    private fun connect() {
+        socket?.cancel()
 
-        thread {
-            try {
-                val response = URL(
-                    "https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT"
-                ).readText()
+        status.text = "Подключение к Binance..."
 
-                val data = JSONObject(response)
-                val currentPrice = data.getDouble("lastPrice")
-                val percent = data.getDouble("priceChangePercent")
+        val request = Request.Builder()
+            .url("wss://stream.binance.com:9443/ws/btcusdt@ticker")
+            .build()
 
-                runOnUiThread {
-                    price.text = "$" + String.format("%.2f", currentPrice)
-                    change.text = String.format(
-                        "%+.2f%% за 24 часа", percent
-                    )
-                    change.setTextColor(
-                        if (percent >= 0) Color.GREEN else Color.RED
-                    )
-                    status.text = "Последнее обновление: ${java.text.SimpleDateFormat("HH:mm:ss").format(java.util.Date())}"
+        socket = client.newWebSocket(
+            request,
+            object : WebSocketListener() {
+
+                override fun onOpen(
+                    webSocket: WebSocket,
+                    response: okhttp3.Response
+                ) {
+                    connected = true
+                    runOnUiThread {
+                        status.text = "Подключено к Binance"
+                    }
                 }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    status.text = "Ошибка подключения. Повторите попытку."
+
+                override fun onMessage(
+                    webSocket: WebSocket,
+                    text: String
+                ) {
+                    try {
+                        val data = JSONObject(text)
+                        currentPrice = data.getString("c")
+                        currentPercent = data.getString("P")
+                    } catch (_: Exception) {
+                    }
+                }
+
+                override fun onFailure(
+                    webSocket: WebSocket,
+                    t: Throwable,
+                    response: okhttp3.Response?
+                ) {
+                    connected = false
+                    runOnUiThread {
+                        status.text = "Нет соединения. Нажми подключить заново."
+                    }
+                }
+
+                override fun onClosed(
+                    webSocket: WebSocket,
+                    code: Int,
+                    reason: String
+                ) {
+                    connected = false
                 }
             }
-        }
+        )
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(updateTask)
+        handler.removeCallbacks(displayTask)
+        socket?.close(1000, "App closed")
+        client.dispatcher.executorService.shutdown()
         super.onDestroy()
     }
 }
