@@ -9,6 +9,9 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import java.net.HttpURLConnection
@@ -84,7 +87,7 @@ class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val minutes = intent.getIntExtra("minutes", 5)
 
-        // Сразу планируем следующее уведомление.
+        // Планируем следующее уведомление.
         AlarmScheduler.schedule(context, minutes)
 
         val asyncResult = goAsync()
@@ -98,22 +101,22 @@ class AlarmReceiver : BroadcastReceiver() {
                 connection.connectTimeout = 10000
                 connection.readTimeout = 10000
 
-                val response = connection.inputStream.bufferedReader().use {
-                    it.readText()
+                try {
+                    val response = connection.inputStream.bufferedReader().use {
+                        it.readText()
+                    }
+
+                    val data = JSONObject(response)
+
+                    showNotification(
+                        context,
+                        minutes,
+                        data.getString("lastPrice"),
+                        data.getString("priceChangePercent")
+                    )
+                } finally {
+                    connection.disconnect()
                 }
-
-                connection.disconnect()
-
-                val data = JSONObject(response)
-                val currentPrice = data.getString("lastPrice")
-                val percent = data.getString("priceChangePercent")
-
-                showNotification(
-                    context,
-                    minutes,
-                    currentPrice,
-                    percent
-                )
 
             } catch (_: Exception) {
             } finally {
@@ -128,9 +131,17 @@ class AlarmReceiver : BroadcastReceiver() {
         price: String,
         percent: String
     ) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+
         val manager =
             context.getSystemService(Context.NOTIFICATION_SERVICE)
-                    as NotificationManager
+                as NotificationManager
 
         val soundEnabled = context.getSharedPreferences(
             "btc_settings",
@@ -151,7 +162,14 @@ class AlarmReceiver : BroadcastReceiver() {
                 NotificationManager.IMPORTANCE_HIGH
             )
 
-            if (!soundEnabled) {
+            if (soundEnabled) {
+                channel.setSound(
+                    Settings.System.DEFAULT_NOTIFICATION_URI,
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .build()
+                )
+            } else {
                 channel.setSound(null, null)
             }
 
@@ -161,7 +179,11 @@ class AlarmReceiver : BroadcastReceiver() {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(context, channelId)
         } else {
-            Notification.Builder(context)
+            Notification.Builder(context).apply {
+                if (soundEnabled) {
+                    setSound(Settings.System.DEFAULT_NOTIFICATION_URI)
+                }
+            }
         }
 
         val notification = builder
