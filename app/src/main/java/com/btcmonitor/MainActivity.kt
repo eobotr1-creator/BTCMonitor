@@ -1,5 +1,4 @@
 
-
 package com.btcmonitor
 
 import android.app.Activity
@@ -17,8 +16,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.RectF
-import android.text.SpannableStringBuilder
-import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -50,8 +47,8 @@ class MainActivity : Activity() {
     private lateinit var changeView: TextView
     private lateinit var statusView: TextView
     private lateinit var chartView: CandleChartView
-    private lateinit var levelsView: TextView
     private lateinit var settingsPanel: LinearLayout
+    private lateinit var levelsContainer: LinearLayout
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -116,15 +113,33 @@ class MainActivity : Activity() {
         } ?: "—"
     }
 
+    private fun makeText(
+        text: String,
+        size: Float,
+        color: Int,
+        bold: Boolean = false
+    ): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = size
+            setTextColor(color)
+            gravity = Gravity.CENTER
+            if (bold) typeface = Typeface.DEFAULT_BOLD
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val dark = Color.rgb(8, 15, 25)
-        val panelColor = Color.rgb(18, 30, 45)
+        val black = Color.BLACK
+        val panelColor = Color.rgb(18, 18, 18)
+        val green = Color.rgb(0, 220, 130)
+        val red = Color.rgb(255, 65, 75)
+        val orange = Color.rgb(247, 147, 26)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.statusBarColor = Color.TRANSPARENT
-        window.navigationBarColor = Color.TRANSPARENT
+        window.statusBarColor = black
+        window.navigationBarColor = black
 
         if (Build.VERSION.SDK_INT >= 29) {
             window.isNavigationBarContrastEnforced = false
@@ -142,40 +157,31 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(16), dp(12), dp(16), dp(22))
-            setBackgroundColor(dark)
+            setPadding(dp(10), dp(8), dp(10), dp(12))
+            setBackgroundColor(black)
         }
 
-        // Верхняя строка BTC/USDT и настройки.
+        // ШАПКА
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val bitcoinIcon = TextView(this).apply {
-            text = "₿"
-            textSize = 34f
-            setTextColor(Color.rgb(247, 147, 26))
-            gravity = Gravity.CENTER
-        }
+        val bitcoinIcon = makeText(
+            "₿", 36f, orange, true
+        )
 
         val title = TextView(this).apply {
             text = "BTC/USDT"
-            textSize = 23f
+            textSize = 24f
             setTextColor(Color.WHITE)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), 0, 0, 0)
         }
 
-        val gear = TextView(this).apply {
-            text = "⚙"
-            textSize = 29f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(4), dp(4), dp(4))
-
+        val gear = makeText("⚙", 29f, Color.WHITE).apply {
             setOnClickListener {
                 settingsPanel.visibility =
                     if (settingsPanel.visibility == View.VISIBLE) {
@@ -188,7 +194,7 @@ class MainActivity : Activity() {
 
         header.addView(
             bitcoinIcon,
-            LinearLayout.LayoutParams(dp(42), dp(48))
+            LinearLayout.LayoutParams(dp(46), dp(48))
         )
 
         header.addView(
@@ -198,36 +204,31 @@ class MainActivity : Activity() {
 
         header.addView(
             gear,
-            LinearLayout.LayoutParams(dp(48), dp(48))
+            LinearLayout.LayoutParams(dp(45), dp(48))
         )
 
-        // Текущая цена.
+        // ТЕКУЩАЯ ЦЕНА
 
         priceView = TextView(this).apply {
-            text = "Загрузка курса..."
-            textSize = 42f
-            setTextColor(Color.rgb(255, 190, 50))
+            text = "Загрузка..."
+            textSize = 39f
+            setTextColor(green)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, dp(3))
+            setPadding(0, dp(3), 0, dp(5))
         }
 
-        changeView = TextView(this).apply {
-            textSize = 18f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(2), 0, dp(4))
-        }
+        // Служебные поля оставлены для работы Binance.
+        // На главном экране они не отображаются.
 
-        statusView = TextView(this).apply {
-            text = "Подключение к Binance..."
-            textSize = 13f
-            setTextColor(Color.LTGRAY)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(5), 0, dp(9))
-        }
+        changeView = makeText("", 14f, Color.WHITE)
+        statusView = makeText(
+            "Подключение к Binance...",
+            12f,
+            Color.LTGRAY
+        )
 
-        // Панель настроек уведомлений.
+        // НАСТРОЙКИ
 
         settingsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -236,12 +237,12 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
 
-        val notificationTitle = TextView(this).apply {
-            text = "НАСТРОЙКИ УВЕДОМЛЕНИЙ"
-            textSize = 16f
-            setTextColor(Color.WHITE)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
+        val notificationTitle = makeText(
+            "НАСТРОЙКИ УВЕДОМЛЕНИЙ",
+            16f,
+            Color.WHITE,
+            true
+        ).apply {
             setPadding(0, dp(8), 0, dp(12))
         }
 
@@ -302,47 +303,152 @@ class MainActivity : Activity() {
 
         settingsPanel.addView(soundToggle)
 
-        // График со свечами и объёмом.
+        // ГРАФИК
 
         chartView = CandleChartView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(290)
+                dp(390)
             )
         }
 
-        // Нижняя таблица уровней.
+        // БЛОК УРОВНЕЙ
 
-        levelsView = TextView(this).apply {
-            textSize = 14f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setLineSpacing(dp(3).toFloat(), 1f)
-            setPadding(dp(2), dp(10), dp(2), dp(8))
-            text = "BINANCE — SUPPORT / RESISTANCE\n" +
-                "5м       S1 —          S2 —          R1 —          R2 —\n" +
-                "15м      S1 —          S2 —          R1 —          R2 —\n" +
-                "1ч       S1 —          S2 —          R1 —          R2 —"
+        levelsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(black)
+            setPadding(dp(4), dp(7), dp(4), dp(4))
         }
+
+        val levelsTitle = makeText(
+            "BINANCE  •  SUPPORT / RESISTANCE",
+            13f,
+            Color.LTGRAY,
+            true
+        ).apply {
+            setPadding(0, dp(4), 0, dp(8))
+        }
+
+        levelsContainer.addView(levelsTitle)
+
+        val columns = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        val supportColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+
+        val resistanceColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+
+        columns.addView(
+            supportColumn,
+            LinearLayout.LayoutParams(0, dp(86), 1f)
+        )
+
+        columns.addView(
+            resistanceColumn,
+            LinearLayout.LayoutParams(0, dp(86), 1f)
+        )
+
+        val s1View = makeText(
+            "S1   —",
+            17f,
+            green,
+            true
+        )
+
+        val s2View = makeText(
+            "S2   —",
+            17f,
+            green,
+            true
+        )
+
+        val r1View = makeText(
+            "R1   —",
+            17f,
+            red,
+            true
+        )
+
+        val r2View = makeText(
+            "R2   —",
+            17f,
+            red,
+            true
+        )
+
+        supportColumn.addView(
+            s1View,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(38)
+            )
+        )
+
+        supportColumn.addView(
+            s2View,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(38)
+            )
+        )
+
+        resistanceColumn.addView(
+            r1View,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(38)
+            )
+        )
+
+        resistanceColumn.addView(
+            r2View,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(38)
+            )
+        )
+
+        levelsContainer.addView(columns)
+
+        // Скрытые значения для сохранения всех таймфреймов.
+        val additionalLevels = makeText(
+            "15м   S1 —   S2 —   R1 —   R2 —     1ч   S1 —   S2 —   R1 —   R2 —",
+            10f,
+            Color.GRAY
+        )
+
+        levelsContainer.addView(additionalLevels)
+
+        // Сохраняем ссылки на основные значения.
+        support1Text = s1View
+        support2Text = s2View
+        resistance1Text = r1View
+        resistance2Text = r2View
+        additionalLevelsText = additionalLevels
 
         root.addView(header)
         root.addView(settingsPanel)
         root.addView(priceView)
-        root.addView(changeView)
-        root.addView(statusView)
         root.addView(chartView)
-        root.addView(levelsView)
+        root.addView(levelsContainer)
 
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(dark)
+            setBackgroundColor(black)
             isFillViewport = true
             addView(root)
         }
 
-        val originalLeft = dp(16)
-        val originalTop = dp(12)
-        val originalRight = dp(16)
-        val originalBottom = dp(22)
+        val originalLeft = dp(10)
+        val originalTop = dp(8)
+        val originalRight = dp(10)
+        val originalBottom = dp(12)
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(
@@ -351,7 +457,7 @@ class MainActivity : Activity() {
 
             view.setPadding(
                 originalLeft,
-                originalTop + bars.top + dp(42),
+                originalTop + bars.top,
                 originalRight,
                 originalBottom + bars.bottom
             )
@@ -386,6 +492,12 @@ class MainActivity : Activity() {
         connectToBinance()
     }
 
+    private lateinit var support1Text: TextView
+    private lateinit var support2Text: TextView
+    private lateinit var resistance1Text: TextView
+    private lateinit var resistance2Text: TextView
+    private lateinit var additionalLevelsText: TextView
+
     override fun onResume() {
         super.onResume()
 
@@ -417,13 +529,12 @@ class MainActivity : Activity() {
 
                     startActivity(intent)
                 } catch (_: Exception) {
-                    // Остаётся менее точное расписание.
                 }
             }
         }
     }
 
-    // Загрузка текущей цены и изменения за 24 часа.
+    // ТЕКУЩАЯ ЦЕНА
 
     private fun fetchLatestPrice() {
         val request = Request.Builder()
@@ -466,19 +577,13 @@ class MainActivity : Activity() {
                             if (!destroyed) updatePriceViews()
                         }
                     } catch (_: Exception) {
-                        handler.post {
-                            if (!destroyed) {
-                                statusView.text =
-                                    "Ошибка чтения данных Binance."
-                            }
-                        }
                     }
                 }
             }
         })
     }
 
-    // Загрузка 480 трёхминутных свечей — примерно 24 часа.
+    // СВЕЧИ BINANCE
 
     private fun fetchCandles() {
         val request = Request.Builder()
@@ -494,7 +599,6 @@ class MainActivity : Activity() {
                 call: okhttp3.Call,
                 e: java.io.IOException
             ) {
-                // Сохраняем последние загруженные свечи.
             }
 
             override fun onResponse(
@@ -536,14 +640,11 @@ class MainActivity : Activity() {
                             }
                         }
                     } catch (_: Exception) {
-                        // Не заменяем график некорректными данными.
                     }
                 }
             }
         })
     }
-
-    // Обновление текущей свечи по последней цене.
 
     private fun updateLiveCandle() {
         if (currentPrice <= 0.0 || candles.isEmpty()) return
@@ -591,7 +692,7 @@ class MainActivity : Activity() {
         updatePriceViews()
     }
 
-    // Загрузка уровней Binance для 5м, 15м и 1ч.
+    // УРОВНИ ПОДДЕРЖКИ И СОПРОТИВЛЕНИЯ
 
     private fun fetchSupportResistance() {
         val intervals = listOf("5m", "15m", "1h")
@@ -685,8 +786,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // Поиск локальных минимумов и максимумов.
-
     private fun calculateLevels(data: List<Candle>): PriceLevels {
         if (data.size < 10) return PriceLevels()
 
@@ -757,68 +856,47 @@ class MainActivity : Activity() {
         )
     }
 
-    // Отображение всех трёх таймфреймов.
-    // Уровни 5м дополнительно передаются на график.
-
     private fun showSupportResistance(
         results: Map<String, PriceLevels>
     ) {
         handler.post {
-            if (destroyed || !::levelsView.isInitialized) {
+            if (destroyed || !::levelsContainer.isInitialized) {
                 return@post
             }
 
-            val green = Color.rgb(0, 220, 130)
-            val red = Color.rgb(255, 75, 85)
-            val white = Color.WHITE
-            val display = SpannableStringBuilder()
-
-            fun append(
-                text: String,
-                color: Int
-            ) {
-                val start = display.length
-                display.append(text)
-                val end = display.length
-
-                display.setSpan(
-                    ForegroundColorSpan(color),
-                    start,
-                    end,
-                    SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-            }
-
-            append(
-                "BINANCE — SUPPORT / RESISTANCE\n",
-                white
-            )
-
-            fun addInterval(
-                label: String,
-                interval: String
-            ) {
-                val levels = results[interval] ?: PriceLevels()
-
-                append("$label   ", white)
-
-                append("S1 ${formatPrice(levels.s1)}   ", green)
-                append("S2 ${formatPrice(levels.s2)}   ", green)
-                append("R1 ${formatPrice(levels.r1)}   ", red)
-                append("R2 ${formatPrice(levels.r2)}", red)
-
-                if (interval != "1h") {
-                    display.append("\n")
-                }
-            }
-
-            addInterval("5м", "5m")
-            addInterval("15м", "15m")
-            addInterval("1ч", "1h")
-
-            levelsView.text = display
-
             val fiveMinute = results["5m"] ?: PriceLevels()
+
+            support1Text.text =
+                "S1   ${formatPrice(fiveMinute.s1)}"
+
+            support2Text.text =
+                "S2   ${formatPrice(fiveMinute.s2)}"
+
+            resistance1Text.text =
+                "R1   ${formatPrice(fiveMinute.r1)}"
+
+            resistance2Text.text =
+                "R2   ${formatPrice(fiveMinute.r2)}"
+
+            fun formatInterval(
+                label: String,
+                levels: PriceLevels
+            ): String {
+                return "$label  S1 ${formatPrice(levels.s1)}  " +
+                    "S2 ${formatPrice(levels.s2)}  " +
+                    "R1 ${formatPrice(levels.r1)}  " +
+                    "R2 ${formatPrice(levels.r2)}"
+            }
+
+            additionalLevelsText.text =
+                formatInterval(
+                    "15м",
+                    results["15m"] ?: PriceLevels()
+                ) + "\n" +
+                formatInterval(
+                    "1ч",
+                    results["1h"] ?: PriceLevels()
+                )
 
             chartView.setLevels(
                 fiveMinute.s1,
@@ -829,7 +907,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // Подключение к потоку Binance WebSocket.
+    // BINANCE WEBSOCKET
 
     private fun connectToBinance() {
         if (destroyed) return
@@ -873,7 +951,6 @@ class MainActivity : Activity() {
                             }
                         }
                     } catch (_: Exception) {
-                        // Игнорируем некорректные сообщения.
                     }
                 }
 
@@ -922,7 +999,7 @@ class MainActivity : Activity() {
             if (candleDirection) {
                 Color.rgb(0, 220, 130)
             } else {
-                Color.rgb(255, 75, 85)
+                Color.rgb(255, 65, 75)
             }
         )
 
@@ -930,14 +1007,6 @@ class MainActivity : Activity() {
             Locale.US,
             "%+.2f%% за 24 часа",
             currentPercent
-        )
-
-        changeView.setTextColor(
-            if (currentPercent >= 0) {
-                Color.rgb(0, 220, 130)
-            } else {
-                Color.rgb(255, 75, 85)
-            }
         )
     }
 
@@ -963,7 +1032,7 @@ class MainActivity : Activity() {
     }
 }
 
-// Модель свечи Binance.
+// МОДЕЛЬ СВЕЧИ
 
 private data class Candle(
     val time: Long,
@@ -974,7 +1043,7 @@ private data class Candle(
     val volume: Double
 )
 
-// Модель уровней поддержки и сопротивления.
+// МОДЕЛЬ УРОВНЕЙ
 
 private data class PriceLevels(
     val s1: Double? = null,
@@ -983,7 +1052,7 @@ private data class PriceLevels(
     val r2: Double? = null
 )
 
-// Кастомный график свечей, объёма и уровней.
+// ГРАФИК
 
 private class CandleChartView(
     context: android.content.Context
@@ -994,13 +1063,13 @@ private class CandleChartView(
     private fun dp(value: Float): Float = value * density
 
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(48, 65, 84)
+        color = Color.rgb(45, 45, 45)
         strokeWidth = dp(1f)
         style = Paint.Style.STROKE
     }
 
     private val greenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(0, 210, 125)
+        color = Color.rgb(0, 220, 130)
         strokeWidth = dp(1.5f)
         style = Paint.Style.STROKE
     }
@@ -1012,12 +1081,12 @@ private class CandleChartView(
     }
 
     private val volumeGreenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(0, 150, 95)
+        color = Color.rgb(0, 145, 90)
         style = Paint.Style.FILL
     }
 
     private val volumeRedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(160, 45, 55)
+        color = Color.rgb(150, 40, 50)
         style = Paint.Style.FILL
     }
 
@@ -1164,7 +1233,7 @@ private class CandleChartView(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
-        canvas.drawColor(Color.rgb(8, 15, 25))
+        canvas.drawColor(Color.BLACK)
 
         val left = dp(12f)
         val top = dp(10f)
@@ -1195,8 +1264,6 @@ private class CandleChartView(
 
         if (shown.isEmpty()) return
 
-        // Область цены и область объёма.
-
         val volumeHeight = dp(42f)
         val volumeTop = bottom - volumeHeight
         val priceBottom = volumeTop - dp(9f)
@@ -1217,7 +1284,7 @@ private class CandleChartView(
                 (priceBottom - top)
         }
 
-        // Горизонтальная сетка.
+        // СЕТКА
 
         for (i in 0..4) {
             val gridY = top +
@@ -1232,8 +1299,6 @@ private class CandleChartView(
             )
         }
 
-        // Разделитель области объёма.
-
         canvas.drawLine(
             left,
             volumeTop,
@@ -1242,13 +1307,11 @@ private class CandleChartView(
             gridPaint
         )
 
-        // Максимальный объём для масштабирования столбиков.
+        // ОБЪЁМЫ
 
         val maxVolume = shown.maxOfOrNull { it.volume }
             ?.coerceAtLeast(0.000001)
             ?: 1.0
-
-        // Рисование объёмных столбиков.
 
         shown.forEachIndexed { index, candle ->
 
@@ -1275,8 +1338,7 @@ private class CandleChartView(
             )
         }
 
-        // Уровни поддержки и сопротивления.
-        // Слева — квадратный маркер, справа — цена.
+        // ЛИНИИ УРОВНЕЙ
 
         fun drawLevel(
             value: Double?,
@@ -1333,17 +1395,27 @@ private class CandleChartView(
             )
         }
 
-        val supportGreen = Color.rgb(0, 190, 110)
-        val supportDarkGreen = Color.rgb(0, 115, 70)
-        val resistanceRed = Color.rgb(255, 75, 85)
-        val resistanceDarkRed = Color.rgb(165, 40, 55)
+        drawLevel(
+            support1,
+            Color.rgb(0, 220, 130)
+        )
 
-        drawLevel(support1, supportGreen)
-        drawLevel(support2, supportDarkGreen)
-        drawLevel(resistance1, resistanceRed)
-        drawLevel(resistance2, resistanceDarkRed)
+        drawLevel(
+            support2,
+            Color.rgb(0, 115, 70)
+        )
 
-        // Свечи.
+        drawLevel(
+            resistance1,
+            Color.rgb(255, 65, 75)
+        )
+
+        drawLevel(
+            resistance2,
+            Color.rgb(165, 40, 55)
+        )
+
+        // СВЕЧИ
 
         shown.forEachIndexed { index, candle ->
 
@@ -1385,8 +1457,8 @@ private class CandleChartView(
             )
         }
 
-        // Цена над самой высокой зелёной свечой
-        // и под самой низкой красной свечой.
+        // ЦЕНА НАД ВЫСОКОЙ ЗЕЛЁНОЙ СВЕЧОЙ
+        // И ПОД САМОЙ НИЗКОЙ КРАСНОЙ
 
         val highestGreenIndex = shown.indices
             .filter {
