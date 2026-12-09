@@ -87,6 +87,15 @@ class MainActivity : Activity() {
         }
     }
 
+    private val supportRefreshTask = object : Runnable {
+        override fun run() {
+            if (!destroyed) {
+                fetchSupportResistance()
+                handler.postDelayed(this, 60_000)
+            }
+        }
+    }
+
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
@@ -118,8 +127,6 @@ class MainActivity : Activity() {
             setPadding(dp(18), dp(12), dp(18), dp(24))
             setBackgroundColor(dark)
         }
-
-        // Верхняя строка с названием и шестерёнкой
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -197,8 +204,13 @@ class MainActivity : Activity() {
         }
 
         levelsView = TextView(this).apply {
-            text = "🟢 S1: —   S2: —   S3: —\n🔴 R1: —   R2: —   R3: —"
-            textSize = 14f
+            text =
+                "BINANCE — SUPPORT / RESISTANCE\n" +
+                "5м:  S1 —   S2 —   | R1 —   R2 —\n" +
+                "15м: S1 —   S2 —   | R1 —   R2 —\n" +
+                "1ч:  S1 —   S2 —   | R1 —   R2 —"
+
+            textSize = 13f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             setPadding(0, dp(8), 0, dp(10))
@@ -218,8 +230,6 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(0, dp(8), 0, dp(8))
         }
-
-        // Панель настроек уведомлений
 
         settingsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -347,8 +357,12 @@ class MainActivity : Activity() {
         scheduleEnabledNotifications()
         fetchLatestPrice()
         fetchCandles()
+        fetchSupportResistance()
+
         handler.postDelayed(chartRefreshTask, 60_000)
         handler.postDelayed(liveCandleTask, 2_000)
+        handler.postDelayed(supportRefreshTask, 60_000)
+
         connectToBinance()
     }
 
@@ -490,9 +504,7 @@ class MainActivity : Activity() {
                                 candles.clear()
                                 candles.addAll(loaded.takeLast(480))
                                 updateLiveCandle()
-
                                 chartView.setCandles(candles.toList())
-                                updateSupportResistance(candles)
                             }
                         }
                     } catch (_: Exception) {
@@ -507,7 +519,9 @@ class MainActivity : Activity() {
         if (currentPrice <= 0.0 || candles.isEmpty()) return
 
         val price = currentPrice
-        val bucket = (System.currentTimeMillis() / 180_000L) * 180_000L
+        val bucket =
+            (System.currentTimeMillis() / 180_000L) * 180_000L
+
         val last = candles.last()
 
         when {
@@ -522,7 +536,9 @@ class MainActivity : Activity() {
             }
 
             last.time < bucket -> {
-                candles.add(Candle(bucket, price, price, price, price))
+                candles.add(
+                    Candle(bucket, price, price, price, price)
+                )
             }
 
             else -> return
@@ -533,11 +549,106 @@ class MainActivity : Activity() {
         }
 
         chartView.setCandles(candles.toList())
-        updateSupportResistance(candles)
     }
 
-    private fun updateSupportResistance(data: List<Candle>) {
-        if (data.size < 5) return
+    // Загрузка уровней отдельно для каждого таймфрейма Binance.
+
+    private fun fetchSupportResistance() {
+        val intervals = listOf("5m", "15m", "1h")
+        val results = mutableMapOf<String, String>()
+        val lock = Any()
+
+        intervals.forEach { interval ->
+
+            val request = Request.Builder()
+                .url(
+                    "https://api.binance.com/api/v3/klines" +
+                    "?symbol=BTCUSDT&interval=$interval&limit=500"
+                )
+                .build()
+
+            client.newCall(request).enqueue(object : okhttp3.Callback {
+
+                override fun onFailure(
+                    call: okhttp3.Call,
+                    e: java.io.IOException
+                ) {
+                    synchronized(lock) {
+                        results[interval] = "Ошибка загрузки"
+
+                        if (results.size == intervals.size) {
+                            showSupportResistance(results.toMap())
+                        }
+                    }
+                }
+
+                override fun onResponse(
+                    call: okhttp3.Call,
+                    response: Response
+                ) {
+                    response.use {
+                        try {
+                            if (!it.isSuccessful) {
+                                synchronized(lock) {
+                                    results[interval] = "Нет данных"
+
+                                    if (results.size == intervals.size) {
+                                        showSupportResistance(results.toMap())
+                                    }
+                                }
+                                return
+                            }
+
+                            val array = JSONArray(
+                                it.body?.string() ?: ""
+                            )
+
+                            val data = mutableListOf<Candle>()
+
+                            for (i in 0 until array.length()) {
+                                val row = array.getJSONArray(i)
+
+                                data.add(
+                                    Candle(
+                                        row.getLong(0),
+                                        row.getString(1).toDouble(),
+                                        row.getString(2).toDouble(),
+                                        row.getString(3).toDouble(),
+                                        row.getString(4).toDouble()
+                                    )
+                                )
+                            }
+
+                            val result = calculateLevels(data)
+
+                            synchronized(lock) {
+                                results[interval] = result
+
+                                if (results.size == intervals.size) {
+                                    showSupportResistance(results.toMap())
+                                }
+                            }
+
+                        } catch (_: Exception) {
+                            synchronized(lock) {
+                                results[interval] = "Ошибка данных"
+
+                                if (results.size == intervals.size) {
+                                    showSupportResistance(results.toMap())
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+        }
+    }
+
+    // Поиск локальных минимумов и максимумов,
+    // затем выбор ближайших уровней к текущей цене.
+
+    private fun calculateLevels(data: List<Candle>): String {
+        if (data.size < 10) return "Недостаточно данных"
 
         val price = currentPrice.takeIf { it > 0.0 }
             ?: data.last().close
@@ -583,34 +694,47 @@ class MainActivity : Activity() {
             for (value in sorted) {
                 if (
                     result.none {
-                        abs(it - value) / value < 0.002
+                        abs(it - value) / value < 0.0015
                     }
                 ) {
                     result.add(value)
                 }
 
-                if (result.size == 3) break
+                if (result.size == 2) break
             }
 
             return result
         }
 
-        val supports = nearest(lows, true)
-        val resistances = nearest(highs, false)
-
-        fun format(value: Double?): String {
+        fun fmt(value: Double?): String {
             return value?.let {
                 String.format(Locale.US, "%,.2f", it)
             } ?: "—"
         }
 
-        levelsView.text =
-            "🟢 S1: ${format(supports.getOrNull(0))}   " +
-            "S2: ${format(supports.getOrNull(1))}   " +
-            "S3: ${format(supports.getOrNull(2))}\n" +
-            "🔴 R1: ${format(resistances.getOrNull(0))}   " +
-            "R2: ${format(resistances.getOrNull(1))}   " +
-            "R3: ${format(resistances.getOrNull(2))}"
+        val supports = nearest(lows, true)
+        val resistances = nearest(highs, false)
+
+        return "S1 ${fmt(supports.getOrNull(0))}  " +
+            "S2 ${fmt(supports.getOrNull(1))}  |  " +
+            "R1 ${fmt(resistances.getOrNull(0))}  " +
+            "R2 ${fmt(resistances.getOrNull(1))}"
+    }
+
+    private fun showSupportResistance(
+        results: Map<String, String>
+    ) {
+        handler.post {
+            if (destroyed || !::levelsView.isInitialized) {
+                return@post
+            }
+
+            levelsView.text =
+                "BINANCE — SUPPORT / RESISTANCE\n" +
+                "5м:  ${results["5m"] ?: "—"}\n" +
+                "15м: ${results["15m"] ?: "—"}\n" +
+                "1ч:  ${results["1h"] ?: "—"}"
+        }
     }
 
     private fun connectToBinance() {
@@ -701,10 +825,6 @@ class MainActivity : Activity() {
         changeView.setTextColor(
             if (currentPercent >= 0) Color.GREEN else Color.RED
         )
-
-        if (::levelsView.isInitialized && candles.isNotEmpty()) {
-            updateSupportResistance(candles)
-        }
     }
 
     override fun onDestroy() {
@@ -713,6 +833,7 @@ class MainActivity : Activity() {
         handler.removeCallbacks(reconnectTask)
         handler.removeCallbacks(chartRefreshTask)
         handler.removeCallbacks(liveCandleTask)
+        handler.removeCallbacks(supportRefreshTask)
 
         socket?.cancel()
 
@@ -773,17 +894,15 @@ private class CandleChartView(
         )
     }
 
-    private val priceLabelBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        style = Paint.Style.FILL
-    }
+    private val priceLabelBackgroundPaint =
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
 
     private var values: List<Candle> = emptyList()
 
-    // Начальный масштаб — вся история за 24 часа.
     private var visibleCount = 480
-
-    // Смещение от последней свечи.
     private var offsetFromLatest = 0f
 
     private val scaleDetector = ScaleGestureDetector(
@@ -834,9 +953,11 @@ private class CandleChartView(
 
     fun setCandles(data: List<Candle>) {
         values = data.toList()
+
         offsetFromLatest = offsetFromLatest.coerceAtMost(
             (values.size - 1).coerceAtLeast(0).toFloat()
         )
+
         invalidate()
     }
 
@@ -846,7 +967,8 @@ private class CandleChartView(
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
 
-        if (event.action == MotionEvent.ACTION_UP ||
+        if (
+            event.action == MotionEvent.ACTION_UP ||
             event.action == MotionEvent.ACTION_CANCEL
         ) {
             performClick()
@@ -952,12 +1074,10 @@ private class CandleChartView(
             )
         }
 
-        // Цена над самой высокой зелёной свечой.
         val highestGreenIndex = shown.indices
             .filter { shown[it].close >= shown[it].open }
             .maxByOrNull { shown[it].high }
 
-        // Цена под самой низкой красной свечой.
         val lowestRedIndex = shown.indices
             .filter { shown[it].close < shown[it].open }
             .minByOrNull { shown[it].low }
@@ -987,7 +1107,9 @@ private class CandleChartView(
 
             val centerY = if (above) {
                 (y(price) - textHeight * 0.75f - verticalPadding)
-                    .coerceAtLeast(top + textHeight + verticalPadding * 2f)
+                    .coerceAtLeast(
+                        top + textHeight + verticalPadding * 2f
+                    )
             } else {
                 (y(price) + textHeight * 1.5f + verticalPadding)
                     .coerceAtMost(bottom - verticalPadding)
