@@ -19,7 +19,6 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.GestureDetector
 import android.view.View
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -75,6 +74,15 @@ class MainActivity : Activity() {
             if (!destroyed) {
                 fetchCandles()
                 handler.postDelayed(this, 60_000)
+            }
+        }
+    }
+
+    private val liveCandleTask = object : Runnable {
+        override fun run() {
+            if (!destroyed) {
+                updateLiveCandle()
+                handler.postDelayed(this, 2_000)
             }
         }
     }
@@ -181,7 +189,7 @@ class MainActivity : Activity() {
         }
 
         val candleInfo = TextView(this).apply {
-            text = "Свечи 3 минуты • История до 12 часов"
+            text = "Свечи 3 минуты • История до 24 часов"
             textSize = 14f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
@@ -285,15 +293,8 @@ class MainActivity : Activity() {
 
         settingsPanel.addView(soundToggle)
 
-        val refreshButton = Button(this).apply {
-            text = "ОБНОВИТЬ КУРС"
-            setOnClickListener {
-                fetchLatestPrice()
-                fetchCandles()
-            }
-        }
-
         root.addView(header)
+        root.addView(settingsPanel)
         root.addView(priceView)
         root.addView(changeView)
         root.addView(statusView)
@@ -302,8 +303,6 @@ class MainActivity : Activity() {
         root.addView(levelsView)
         root.addView(chartView)
         root.addView(chartHint)
-        root.addView(settingsPanel)
-        root.addView(refreshButton)
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(dark)
@@ -349,6 +348,7 @@ class MainActivity : Activity() {
         fetchLatestPrice()
         fetchCandles()
         handler.postDelayed(chartRefreshTask, 60_000)
+        handler.postDelayed(liveCandleTask, 2_000)
         connectToBinance()
     }
 
@@ -444,7 +444,7 @@ class MainActivity : Activity() {
     private fun fetchCandles() {
         val request = Request.Builder()
             .url(
-                "https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=3m&limit=240"
+                "https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=3m&limit=480"
             )
             .build()
 
@@ -488,10 +488,11 @@ class MainActivity : Activity() {
                         handler.post {
                             if (!destroyed && loaded.isNotEmpty()) {
                                 candles.clear()
-                                candles.addAll(loaded)
+                                candles.addAll(loaded.takeLast(480))
+                                updateLiveCandle()
 
-                                chartView.setCandles(loaded)
-                                updateSupportResistance(loaded)
+                                chartView.setCandles(candles.toList())
+                                updateSupportResistance(candles)
                             }
                         }
                     } catch (_: Exception) {
@@ -500,6 +501,39 @@ class MainActivity : Activity() {
                 }
             }
         })
+    }
+
+    private fun updateLiveCandle() {
+        if (currentPrice <= 0.0 || candles.isEmpty()) return
+
+        val price = currentPrice
+        val bucket = (System.currentTimeMillis() / 180_000L) * 180_000L
+        val last = candles.last()
+
+        when {
+            last.time == bucket -> {
+                candles[candles.lastIndex] = Candle(
+                    last.time,
+                    last.open,
+                    maxOf(last.high, price),
+                    minOf(last.low, price),
+                    price
+                )
+            }
+
+            last.time < bucket -> {
+                candles.add(Candle(bucket, price, price, price, price))
+            }
+
+            else -> return
+        }
+
+        while (candles.size > 480) {
+            candles.removeAt(0)
+        }
+
+        chartView.setCandles(candles.toList())
+        updateSupportResistance(candles)
     }
 
     private fun updateSupportResistance(data: List<Candle>) {
@@ -678,6 +712,7 @@ class MainActivity : Activity() {
 
         handler.removeCallbacks(reconnectTask)
         handler.removeCallbacks(chartRefreshTask)
+        handler.removeCallbacks(liveCandleTask)
 
         socket?.cancel()
 
@@ -728,10 +763,25 @@ private class CandleChartView(
         textSize = 11f * resources.displayMetrics.scaledDensity
     }
 
+    private val priceLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        textSize = 10f * resources.displayMetrics.scaledDensity
+        textAlign = Paint.Align.CENTER
+        typeface = android.graphics.Typeface.create(
+            android.graphics.Typeface.DEFAULT,
+            android.graphics.Typeface.BOLD
+        )
+    }
+
+    private val priceLabelBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.FILL
+    }
+
     private var values: List<Candle> = emptyList()
 
-    // Начальный масштаб — около пяти часов.
-    private var visibleCount = 100
+    // Начальный масштаб — вся история за 24 часа.
+    private var visibleCount = 480
 
     // Смещение от последней свечи.
     private var offsetFromLatest = 0f
@@ -746,7 +796,7 @@ private class CandleChartView(
 
                 visibleCount = (
                     visibleCount / detector.scaleFactor
-                ).toInt().coerceIn(20, 240)
+                ).toInt().coerceIn(20, 480)
 
                 invalidate()
                 return true
@@ -900,6 +950,77 @@ private class CandleChartView(
                 rectBottom,
                 fill
             )
+        }
+
+        // Цена над самой высокой зелёной свечой.
+        val highestGreenIndex = shown.indices
+            .filter { shown[it].close >= shown[it].open }
+            .maxByOrNull { shown[it].high }
+
+        // Цена под самой низкой красной свечой.
+        val lowestRedIndex = shown.indices
+            .filter { shown[it].close < shown[it].open }
+            .minByOrNull { shown[it].low }
+
+        fun drawPriceLabel(
+            index: Int,
+            price: Double,
+            above: Boolean
+        ) {
+            val x = left +
+                (index + 0.5f) *
+                (right - left) / shown.size
+
+            val label = String.format(Locale.US, "%.2f", price)
+            val textWidth = priceLabelPaint.measureText(label)
+            val horizontalPadding = 5f
+            val verticalPadding = 3f
+            val textHeight = priceLabelPaint.textSize
+            val halfWidth = textWidth / 2f + horizontalPadding
+
+            if (right - left < halfWidth * 2f) return
+
+            val labelX = x.coerceIn(
+                left + halfWidth,
+                right - halfWidth
+            )
+
+            val centerY = if (above) {
+                (y(price) - textHeight * 0.75f - verticalPadding)
+                    .coerceAtLeast(top + textHeight + verticalPadding * 2f)
+            } else {
+                (y(price) + textHeight * 1.5f + verticalPadding)
+                    .coerceAtMost(bottom - verticalPadding)
+            }
+
+            val rect = android.graphics.RectF(
+                labelX - halfWidth,
+                centerY - textHeight - verticalPadding,
+                labelX + halfWidth,
+                centerY + verticalPadding
+            )
+
+            canvas.drawRoundRect(
+                rect,
+                4f,
+                4f,
+                priceLabelBackgroundPaint
+            )
+
+            canvas.drawText(
+                label,
+                rect.centerX(),
+                rect.bottom - verticalPadding,
+                priceLabelPaint
+            )
+        }
+
+        highestGreenIndex?.let { index ->
+            drawPriceLabel(index, shown[index].high, true)
+        }
+
+        lowestRedIndex?.let { index ->
+            drawPriceLabel(index, shown[index].low, false)
         }
 
         val hours = shown.size * 3 / 60
