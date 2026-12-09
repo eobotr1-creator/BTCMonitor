@@ -1,1 +1,914 @@
 
+package com.btcmonitor
+
+import android.app.Activity
+import android.app.AlarmManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.GestureDetector
+import android.view.View
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import org.json.JSONArray
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+class MainActivity : Activity() {
+
+    private lateinit var priceView: TextView
+    private lateinit var changeView: TextView
+    private lateinit var statusView: TextView
+    private lateinit var chartView: CandleChartView
+    private lateinit var levelsView: TextView
+    private lateinit var settingsPanel: LinearLayout
+
+    private val handler = Handler(Looper.getMainLooper())
+
+    @Volatile private var currentPrice = 0.0
+    @Volatile private var currentPercent = 0.0
+
+    private var socket: WebSocket? = null
+    private var destroyed = false
+    private val candles = mutableListOf<Candle>()
+
+    private val client = OkHttpClient.Builder()
+        .pingInterval(20, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val preferences by lazy {
+        getSharedPreferences("btc_settings", MODE_PRIVATE)
+    }
+
+    private val reconnectTask = Runnable {
+        if (!destroyed) connectToBinance()
+    }
+
+    private val chartRefreshTask = object : Runnable {
+        override fun run() {
+            if (!destroyed) {
+                fetchCandles()
+                handler.postDelayed(this, 60_000)
+            }
+        }
+    }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val dark = Color.rgb(8, 15, 25)
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+
+        WindowCompat.getInsetsController(
+            window,
+            window.decorView
+        ).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(18), dp(12), dp(18), dp(24))
+            setBackgroundColor(dark)
+        }
+
+        // Верхняя строка с названием и шестерёнкой
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val title = TextView(this).apply {
+            text = "₿ BTC MONITOR"
+            textSize = 25f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val gear = TextView(this).apply {
+            text = "⚙️"
+            textSize = 27f
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(5), dp(5), dp(5))
+            setOnClickListener {
+                settingsPanel.visibility =
+                    if (settingsPanel.visibility == View.VISIBLE) {
+                        View.GONE
+                    } else {
+                        View.VISIBLE
+                    }
+            }
+        }
+
+        header.addView(
+            title,
+            LinearLayout.LayoutParams(0, dp(48), 1f)
+        )
+
+        header.addView(
+            gear,
+            LinearLayout.LayoutParams(dp(52), dp(48))
+        )
+
+        priceView = TextView(this).apply {
+            text = "Загрузка курса..."
+            textSize = 34f
+            setTextColor(Color.rgb(255, 190, 50))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(22), 0, dp(8))
+        }
+
+        changeView = TextView(this).apply {
+            textSize = 19f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+
+        statusView = TextView(this).apply {
+            text = "Подключение к Binance..."
+            textSize = 14f
+            setTextColor(Color.LTGRAY)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(12))
+        }
+
+        val chartTitle = TextView(this).apply {
+            text = "BTC/USDT — свечной график"
+            textSize = 19f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(8))
+        }
+
+        val candleInfo = TextView(this).apply {
+            text = "Свечи 3 минуты • История до 12 часов"
+            textSize = 14f
+            setTextColor(Color.LTGRAY)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(8))
+        }
+
+        levelsView = TextView(this).apply {
+            text = "🟢 S1: —   S2: —   S3: —\n🔴 R1: —   R2: —   R3: —"
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(10))
+        }
+
+        chartView = CandleChartView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(280)
+            )
+        }
+
+        val chartHint = TextView(this).apply {
+            text = "Проведи пальцем для прокрутки • Два пальца для масштаба"
+            textSize = 12f
+            setTextColor(Color.LTGRAY)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(8))
+        }
+
+        // Панель настроек уведомлений
+
+        settingsPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setBackgroundColor(Color.rgb(18, 30, 45))
+            visibility = View.GONE
+        }
+
+        val notificationTitle = TextView(this).apply {
+            text = "НАСТРОЙКИ УВЕДОМЛЕНИЙ"
+            textSize = 17f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(12))
+        }
+
+        settingsPanel.addView(notificationTitle)
+
+        listOf(5, 15, 30, 60).forEach { minutes ->
+
+            val toggle = Switch(this).apply {
+                text = "Уведомления каждые $minutes минут"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+
+                isChecked = preferences.getBoolean(
+                    "notify_$minutes",
+                    false
+                )
+
+                setOnCheckedChangeListener { _, checked ->
+
+                    preferences.edit()
+                        .putBoolean("notify_$minutes", checked)
+                        .apply()
+
+                    if (checked) {
+                        AlarmScheduler.schedule(
+                            this@MainActivity,
+                            minutes
+                        )
+                        requestExactAlarmAccessIfNeeded()
+                    } else {
+                        AlarmScheduler.cancel(
+                            this@MainActivity,
+                            minutes
+                        )
+                    }
+                }
+            }
+
+            settingsPanel.addView(toggle)
+        }
+
+        val soundToggle = Switch(this).apply {
+            text = "Звук уведомлений"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+
+            isChecked = preferences.getBoolean(
+                "sound_enabled",
+                true
+            )
+
+            setOnCheckedChangeListener { _, checked ->
+                preferences.edit()
+                    .putBoolean("sound_enabled", checked)
+                    .apply()
+            }
+        }
+
+        settingsPanel.addView(soundToggle)
+
+        val refreshButton = Button(this).apply {
+            text = "ОБНОВИТЬ КУРС"
+            setOnClickListener {
+                fetchLatestPrice()
+                fetchCandles()
+            }
+        }
+
+        root.addView(header)
+        root.addView(priceView)
+        root.addView(changeView)
+        root.addView(statusView)
+        root.addView(chartTitle)
+        root.addView(candleInfo)
+        root.addView(levelsView)
+        root.addView(chartView)
+        root.addView(chartHint)
+        root.addView(settingsPanel)
+        root.addView(refreshButton)
+
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(dark)
+            isFillViewport = true
+            addView(root)
+        }
+
+        val originalLeft = dp(18)
+        val originalTop = dp(12)
+        val originalRight = dp(18)
+        val originalBottom = dp(24)
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars()
+            )
+
+            view.setPadding(
+                originalLeft,
+                originalTop + bars.top,
+                originalRight,
+                originalBottom + bars.bottom
+            )
+
+            insets
+        }
+
+        setContentView(scroll)
+
+        if (
+            Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_NOTIFICATIONS
+            )
+        }
+
+        scheduleEnabledNotifications()
+        fetchLatestPrice()
+        fetchCandles()
+        handler.postDelayed(chartRefreshTask, 60_000)
+        connectToBinance()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::priceView.isInitialized) {
+            scheduleEnabledNotifications()
+        }
+    }
+
+    private fun scheduleEnabledNotifications() {
+        listOf(5, 15, 30, 60).forEach { minutes ->
+            if (preferences.getBoolean("notify_$minutes", false)) {
+                AlarmScheduler.schedule(this, minutes)
+            }
+        }
+    }
+
+    private fun requestExactAlarmAccessIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val alarmManager =
+                getSystemService(ALARM_SERVICE) as AlarmManager
+
+            if (!alarmManager.canScheduleExactAlarms()) {
+                try {
+                    val intent = Intent(
+                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM
+                    ).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+
+                    startActivity(intent)
+                } catch (_: Exception) {
+                    // Используется менее точное расписание.
+                }
+            }
+        }
+    }
+
+    private fun fetchLatestPrice() {
+        val request = Request.Builder()
+            .url(
+                "https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT"
+            )
+            .build()
+
+        client.newCall(request).enqueue(object : okhttp3.Callback {
+
+            override fun onFailure(
+                call: okhttp3.Call,
+                e: java.io.IOException
+            ) {
+                handler.post {
+                    if (!destroyed) {
+                        statusView.text =
+                            "Нет связи. Повторите обновление."
+                    }
+                }
+            }
+
+            override fun onResponse(
+                call: okhttp3.Call,
+                response: Response
+            ) {
+                response.use {
+                    if (!it.isSuccessful) return
+
+                    try {
+                        val data = JSONObject(
+                            it.body?.string() ?: return
+                        )
+
+                        currentPrice = data.getDouble("lastPrice")
+                        currentPercent =
+                            data.getDouble("priceChangePercent")
+
+                        handler.post {
+                            if (!destroyed) updatePriceViews()
+                        }
+                    } catch (_: Exception) {
+                        handler.post {
+                            if (!destroyed) {
+                                statusView.text =
+                                    "Ошибка чтения данных Binance."
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    private fun fetchCandles() {
+        val request = Request.Builder()
+            .url(
+                "https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=3m&limit=240"
+            )
+            .build()
+
+        client.newCall(request).enqueue(object : okhttp3.Callback {
+
+            override fun onFailure(
+                call: okhttp3.Call,
+                e: java.io.IOException
+            ) {
+                // Сохраняем последние свечи.
+            }
+
+            override fun onResponse(
+                call: okhttp3.Call,
+                response: Response
+            ) {
+                response.use {
+                    if (!it.isSuccessful) return
+
+                    try {
+                        val array = JSONArray(
+                            it.body?.string() ?: return
+                        )
+
+                        val loaded = mutableListOf<Candle>()
+
+                        for (i in 0 until array.length()) {
+                            val row = array.getJSONArray(i)
+
+                            loaded.add(
+                                Candle(
+                                    row.getLong(0),
+                                    row.getString(1).toDouble(),
+                                    row.getString(2).toDouble(),
+                                    row.getString(3).toDouble(),
+                                    row.getString(4).toDouble()
+                                )
+                            )
+                        }
+
+                        handler.post {
+                            if (!destroyed && loaded.isNotEmpty()) {
+                                candles.clear()
+                                candles.addAll(loaded)
+
+                                chartView.setCandles(loaded)
+                                updateSupportResistance(loaded)
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // Не заменяем график некорректными данными.
+                    }
+                }
+            }
+        })
+    }
+
+    private fun updateSupportResistance(data: List<Candle>) {
+        if (data.size < 5) return
+
+        val price = currentPrice.takeIf { it > 0.0 }
+            ?: data.last().close
+
+        val lows = mutableListOf<Double>()
+        val highs = mutableListOf<Double>()
+
+        for (i in 2 until data.size - 2) {
+            val c = data[i]
+
+            if (
+                c.low < data[i - 1].low &&
+                c.low < data[i - 2].low &&
+                c.low <= data[i + 1].low &&
+                c.low <= data[i + 2].low
+            ) {
+                lows.add(c.low)
+            }
+
+            if (
+                c.high > data[i - 1].high &&
+                c.high > data[i - 2].high &&
+                c.high >= data[i + 1].high &&
+                c.high >= data[i + 2].high
+            ) {
+                highs.add(c.high)
+            }
+        }
+
+        fun nearest(
+            values: List<Double>,
+            below: Boolean
+        ): List<Double> {
+
+            val sorted = values
+                .filter {
+                    if (below) it < price else it > price
+                }
+                .sortedBy { abs(it - price) }
+
+            val result = mutableListOf<Double>()
+
+            for (value in sorted) {
+                if (
+                    result.none {
+                        abs(it - value) / value < 0.002
+                    }
+                ) {
+                    result.add(value)
+                }
+
+                if (result.size == 3) break
+            }
+
+            return result
+        }
+
+        val supports = nearest(lows, true)
+        val resistances = nearest(highs, false)
+
+        fun format(value: Double?): String {
+            return value?.let {
+                String.format(Locale.US, "%,.2f", it)
+            } ?: "—"
+        }
+
+        levelsView.text =
+            "🟢 S1: ${format(supports.getOrNull(0))}   " +
+            "S2: ${format(supports.getOrNull(1))}   " +
+            "S3: ${format(supports.getOrNull(2))}\n" +
+            "🔴 R1: ${format(resistances.getOrNull(0))}   " +
+            "R2: ${format(resistances.getOrNull(1))}   " +
+            "R3: ${format(resistances.getOrNull(2))}"
+    }
+
+    private fun connectToBinance() {
+        if (destroyed) return
+
+        socket?.cancel()
+
+        val request = Request.Builder()
+            .url("wss://stream.binance.com:9443/ws/btcusdt@ticker")
+            .build()
+
+        socket = client.newWebSocket(
+            request,
+            object : WebSocketListener() {
+
+                override fun onOpen(
+                    webSocket: WebSocket,
+                    response: Response
+                ) {
+                    handler.post {
+                        if (!destroyed) {
+                            statusView.text =
+                                "Подключено к Binance • Онлайн"
+                        }
+                    }
+                }
+
+                override fun onMessage(
+                    webSocket: WebSocket,
+                    text: String
+                ) {
+                    try {
+                        val data = JSONObject(text)
+
+                        currentPrice = data.getDouble("c")
+                        currentPercent = data.getDouble("P")
+
+                        handler.post {
+                            if (!destroyed) updatePriceViews()
+                        }
+                    } catch (_: Exception) {
+                        // Игнорируем некорректные данные.
+                    }
+                }
+
+                override fun onFailure(
+                    webSocket: WebSocket,
+                    t: Throwable,
+                    response: Response?
+                ) {
+                    scheduleReconnect()
+                }
+
+                override fun onClosed(
+                    webSocket: WebSocket,
+                    code: Int,
+                    reason: String
+                ) {
+                    scheduleReconnect()
+                }
+            }
+        )
+    }
+
+    private fun scheduleReconnect() {
+        handler.post {
+            if (!destroyed) {
+                statusView.text =
+                    "Связь потеряна. Переподключение..."
+
+                handler.removeCallbacks(reconnectTask)
+                handler.postDelayed(reconnectTask, 5_000)
+            }
+        }
+    }
+
+    private fun updatePriceViews() {
+        priceView.text =
+            String.format(Locale.US, "$%,.2f", currentPrice)
+
+        changeView.text =
+            String.format(
+                Locale.US,
+                "%+.2f%% за 24 часа",
+                currentPercent
+            )
+
+        changeView.setTextColor(
+            if (currentPercent >= 0) Color.GREEN else Color.RED
+        )
+
+        if (::levelsView.isInitialized && candles.isNotEmpty()) {
+            updateSupportResistance(candles)
+        }
+    }
+
+    override fun onDestroy() {
+        destroyed = true
+
+        handler.removeCallbacks(reconnectTask)
+        handler.removeCallbacks(chartRefreshTask)
+
+        socket?.cancel()
+
+        client.dispatcher.cancelAll()
+        client.connectionPool.evictAll()
+        client.dispatcher.executorService.shutdown()
+
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val REQUEST_NOTIFICATIONS = 100
+    }
+}
+
+private data class Candle(
+    val time: Long,
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double
+)
+
+private class CandleChartView(
+    context: android.content.Context
+) : View(context) {
+
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(48, 65, 84)
+        strokeWidth = 1f
+        style = Paint.Style.STROKE
+    }
+
+    private val greenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(0, 210, 125)
+        strokeWidth = 2f
+        style = Paint.Style.STROKE
+    }
+
+    private val redPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(255, 65, 75)
+        strokeWidth = 2f
+        style = Paint.Style.STROKE
+    }
+
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.LTGRAY
+        textSize = 11f * resources.displayMetrics.scaledDensity
+    }
+
+    private var values: List<Candle> = emptyList()
+
+    // Начальный масштаб — около пяти часов.
+    private var visibleCount = 100
+
+    // Смещение от последней свечи.
+    private var offsetFromLatest = 0f
+
+    private val scaleDetector = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+
+            override fun onScale(
+                detector: ScaleGestureDetector
+            ): Boolean {
+
+                visibleCount = (
+                    visibleCount / detector.scaleFactor
+                ).toInt().coerceIn(20, 240)
+
+                invalidate()
+                return true
+            }
+        }
+    )
+
+    private val gestureDetector = GestureDetector(
+        context,
+        object : GestureDetector.SimpleOnGestureListener() {
+
+            override fun onDown(e: MotionEvent): Boolean {
+                return true
+            }
+
+            override fun onScroll(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                distanceX: Float,
+                distanceY: Float
+            ): Boolean {
+
+                val candleStep =
+                    width.toFloat() / visibleCount.coerceAtLeast(1)
+
+                if (candleStep > 0f) {
+                    offsetFromLatest += distanceX / candleStep
+                }
+
+                invalidate()
+                return true
+            }
+        }
+    )
+
+    fun setCandles(data: List<Candle>) {
+        values = data.toList()
+        offsetFromLatest = offsetFromLatest.coerceAtMost(
+            (values.size - 1).coerceAtLeast(0).toFloat()
+        )
+        invalidate()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        parent?.requestDisallowInterceptTouchEvent(true)
+
+        scaleDetector.onTouchEvent(event)
+        gestureDetector.onTouchEvent(event)
+
+        if (event.action == MotionEvent.ACTION_UP ||
+            event.action == MotionEvent.ACTION_CANCEL
+        ) {
+            performClick()
+        }
+
+        return true
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+
+        canvas.drawColor(Color.rgb(8, 15, 25))
+
+        val left = 12f
+        val top = 12f
+        val right = width - 12f
+        val bottom = height - 28f
+
+        if (right <= left || bottom <= top) return
+
+        for (i in 0..4) {
+            val y = top + (bottom - top) * i / 4f
+            canvas.drawLine(left, y, right, y, gridPaint)
+        }
+
+        if (values.isEmpty()) {
+            canvas.drawText(
+                "Загрузка свечей Binance...",
+                left + 12f,
+                height / 2f,
+                textPaint
+            )
+            return
+        }
+
+        val endIndex = (
+            values.size - offsetFromLatest.toInt()
+        ).coerceIn(1, values.size)
+
+        val startIndex = (
+            endIndex - visibleCount
+        ).coerceAtLeast(0)
+
+        val shown = values.subList(startIndex, endIndex)
+
+        if (shown.isEmpty()) return
+
+        val minPrice = shown.minOf { it.low }
+        val maxPrice = shown.maxOf { it.high }
+        val spread = (maxPrice - minPrice).coerceAtLeast(1.0)
+
+        val candleWidth =
+            ((right - left) / shown.size * 0.62f).coerceAtLeast(2f)
+
+        fun y(price: Double): Float {
+            return bottom -
+                ((price - minPrice) / spread).toFloat() *
+                (bottom - top)
+        }
+
+        shown.forEachIndexed { index, candle ->
+
+            val x = left +
+                (index + 0.5f) *
+                (right - left) / shown.size
+
+            val paint = if (candle.close >= candle.open) {
+                greenPaint
+            } else {
+                redPaint
+            }
+
+            canvas.drawLine(
+                x,
+                y(candle.high),
+                x,
+                y(candle.low),
+                paint
+            )
+
+            val openY = y(candle.open)
+            val closeY = y(candle.close)
+
+            val rectTop = minOf(openY, closeY)
+            val rectBottom = maxOf(openY, closeY)
+                .coerceAtLeast(rectTop + 2f)
+
+            val fill = Paint(paint).apply {
+                style = Paint.Style.FILL
+            }
+
+            canvas.drawRect(
+                x - candleWidth / 2,
+                rectTop,
+                x + candleWidth / 2,
+                rectBottom,
+                fill
+            )
+        }
+
+        val hours = shown.size * 3 / 60
+
+        canvas.drawText(
+            "BTC/USDT • 3m • около $hours ч",
+            left + 4f,
+            height - 7f,
+            textPaint
+        )
+    }
+}
