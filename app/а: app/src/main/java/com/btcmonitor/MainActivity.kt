@@ -8,11 +8,11 @@ import android.os.Looper
 import android.graphics.Color
 import android.view.Gravity
 import android.widget.*
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
+import android.os.Build
+import android.content.pm.PackageManager
+import okhttp3.*
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
@@ -23,39 +23,40 @@ class MainActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
 
-    private val client = OkHttpClient.Builder()
-        .pingInterval(20, TimeUnit.SECONDS)
-        .build()
+    @Volatile
+    private var currentPrice = "Загрузка..."
+
+    @Volatile
+    private var currentPercent = "0.00"
 
     private var socket: WebSocket? = null
-    private var currentPrice = "Загрузка..."
-    private var currentPercent = "0.00"
+    private var destroyed = false
+
+    private val client = OkHttpClient.Builder()
+        .pingInterval(20, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .build()
 
     private val preferences by lazy {
         getSharedPreferences("btc_settings", MODE_PRIVATE)
     }
 
+    private val reconnectTask = object : Runnable {
+        override fun run() {
+            if (!destroyed) connect()
+        }
+    }
+
     private val displayTask = object : Runnable {
         override fun run() {
-            price.text = if (currentPrice == "Загрузка...") {
-                currentPrice
-            } else {
-                "\$$currentPrice"
-            }
-
-            val percent = currentPercent.toDoubleOrNull() ?: 0.0
-
-            change.text = String.format(
-                "%+.2f%% за 24 часа",
-                percent
-            )
-
-            change.setTextColor(
-                if (percent >= 0) Color.GREEN else Color.RED
-            )
-
+            if (destroyed) return
+            updateDisplay()
             handler.postDelayed(this, 1000)
         }
+    }
+
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,8 +64,8 @@ class MainActivity : Activity() {
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(24, 30, 24, 30)
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(30), dp(24), dp(30))
             setBackgroundColor(Color.rgb(15, 20, 30))
         }
 
@@ -80,7 +81,7 @@ class MainActivity : Activity() {
             textSize = 34f
             setTextColor(Color.rgb(255, 190, 50))
             gravity = Gravity.CENTER
-            setPadding(0, 40, 0, 20)
+            setPadding(0, dp(40), 0, dp(20))
         }
 
         change = TextView(this).apply {
@@ -94,7 +95,7 @@ class MainActivity : Activity() {
             textSize = 14f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
-            setPadding(0, 20, 0, 20)
+            setPadding(0, dp(20), 0, dp(20))
         }
 
         val notificationTitle = TextView(this).apply {
@@ -102,7 +103,7 @@ class MainActivity : Activity() {
             textSize = 18f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(0, 25, 0, 10)
+            setPadding(0, dp(25), 0, dp(10))
         }
 
         layout.addView(title)
@@ -160,26 +161,28 @@ class MainActivity : Activity() {
         layout.addView(soundSwitch)
 
         val refresh = Button(this).apply {
-            text = "ПОДКЛЮЧИТЬ ЗАНОВО"
-            setOnClickListener { connect() }
+            text = "ОБНОВИТЬ КУРС"
+            setOnClickListener {
+                fetchLatestPrice()
+            }
         }
 
         layout.addView(refresh)
 
-        setContentView(layout)
+        val scrollView = ScrollView(this)
+        scrollView.addView(layout)
+        setContentView(scrollView)
 
-        // Восстанавливаем включённые уведомления
         listOf(5, 15, 30, 60).forEach { minutes ->
             if (preferences.getBoolean("notify_$minutes", false)) {
                 AlarmScheduler.schedule(this, minutes)
             }
         }
 
-        // Запрашиваем разрешение на уведомления
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 33) {
             if (checkSelfPermission(
                     android.Manifest.permission.POST_NOTIFICATIONS
-                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) != PackageManager.PERMISSION_GRANTED
             ) {
                 requestPermissions(
                     arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
@@ -188,30 +191,71 @@ class MainActivity : Activity() {
             }
         }
 
-        // Проверяем разрешение на точные будильники
-        if (android.os.Build.VERSION.SDK_INT >= 31) {
-            val alarmManager = getSystemService(
-                android.app.AlarmManager::class.java
-            )
+        handler.post(displayTask)
 
-            if (!alarmManager.canScheduleExactAlarms()) {
-                val intent = android.content.Intent(
-                    android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM
-                )
+        connect()
+        fetchLatestPrice()
+    }
 
-                intent.data = android.net.Uri.parse(
-                    "package:$packageName"
-                )
+    private fun updateDisplay() {
 
-                startActivity(intent)
-            }
+        price.text = if (currentPrice == "Загрузка...") {
+            currentPrice
+        } else {
+            "$$currentPrice"
         }
 
-        handler.post(displayTask)
-        connect()
+        val percent = currentPercent.toDoubleOrNull() ?: 0.0
+
+        change.text = String.format(
+            Locale.US,
+            "%+.2f%% за 24 часа",
+            percent
+        )
+
+        change.setTextColor(
+            if (percent >= 0) Color.GREEN else Color.RED
+        )
+    }
+
+    private fun fetchLatestPrice() {
+
+        val request = Request.Builder()
+            .url(
+                "https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT"
+            )
+            .build()
+
+        client.newCall(request).enqueue(object : Callback {
+
+            override fun onFailure(call: Call, e: java.io.IOException) {
+                if (destroyed) return
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    if (!it.isSuccessful) return
+
+                    try {
+                        val data = JSONObject(it.body?.string() ?: return)
+
+                        currentPrice = data.getString("lastPrice")
+                        currentPercent = data.getString("priceChangePercent")
+
+                        handler.post {
+                            if (!destroyed) updateDisplay()
+                        }
+
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        })
     }
 
     private fun connect() {
+
+        handler.removeCallbacks(reconnectTask)
         socket?.cancel()
 
         status.text = "Подключение к Binance..."
@@ -226,10 +270,12 @@ class MainActivity : Activity() {
 
                 override fun onOpen(
                     webSocket: WebSocket,
-                    response: okhttp3.Response
+                    response: Response
                 ) {
-                    runOnUiThread {
-                        status.text = "Подключено к Binance"
+                    handler.post {
+                        if (!destroyed) {
+                            status.text = "Подключено к Binance • Онлайн"
+                        }
                     }
                 }
 
@@ -239,8 +285,14 @@ class MainActivity : Activity() {
                 ) {
                     try {
                         val data = JSONObject(text)
+
                         currentPrice = data.getString("c")
                         currentPercent = data.getString("P")
+
+                        handler.post {
+                            if (!destroyed) updateDisplay()
+                        }
+
                     } catch (_: Exception) {
                     }
                 }
@@ -248,10 +300,28 @@ class MainActivity : Activity() {
                 override fun onFailure(
                     webSocket: WebSocket,
                     t: Throwable,
-                    response: okhttp3.Response?
+                    response: Response?
                 ) {
-                    runOnUiThread {
-                        status.text = "Нет соединения. Нажми подключить заново."
+                    handler.post {
+                        if (!destroyed) {
+                            status.text = "Нет соединения. Повторное подключение..."
+                            handler.removeCallbacks(reconnectTask)
+                            handler.postDelayed(reconnectTask, 5000)
+                        }
+                    }
+                }
+
+                override fun onClosed(
+                    webSocket: WebSocket,
+                    code: Int,
+                    reason: String
+                ) {
+                    handler.post {
+                        if (!destroyed) {
+                            status.text = "Соединение закрыто. Переподключение..."
+                            handler.removeCallbacks(reconnectTask)
+                            handler.postDelayed(reconnectTask, 5000)
+                        }
                     }
                 }
             }
@@ -259,9 +329,14 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        destroyed = true
+
         handler.removeCallbacks(displayTask)
-        socket?.close(1000, "App closed")
+        handler.removeCallbacks(reconnectTask)
+
+        socket?.cancel()
         client.dispatcher.executorService.shutdown()
+
         super.onDestroy()
     }
 }
