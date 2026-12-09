@@ -22,6 +22,7 @@ import kotlin.concurrent.thread
 object AlarmScheduler {
 
     fun schedule(context: Context, minutes: Int) {
+
         val alarmManager =
             context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
@@ -65,6 +66,7 @@ object AlarmScheduler {
     }
 
     fun cancel(context: Context, minutes: Int) {
+
         val intent = Intent(context, AlarmReceiver::class.java)
 
         val pendingIntent = PendingIntent.getBroadcast(
@@ -85,6 +87,7 @@ object AlarmScheduler {
 class AlarmReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+
         val minutes = intent.getIntExtra("minutes", 5)
 
         // Планируем следующее уведомление.
@@ -98,8 +101,8 @@ class AlarmReceiver : BroadcastReceiver() {
                     "https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT"
                 ).openConnection() as HttpURLConnection
 
-                connection.connectTimeout = 10000
-                connection.readTimeout = 10000
+                connection.connectTimeout = 15000
+                connection.readTimeout = 15000
 
                 try {
                     val response = connection.inputStream.bufferedReader().use {
@@ -114,11 +117,13 @@ class AlarmReceiver : BroadcastReceiver() {
                         data.getString("lastPrice"),
                         data.getString("priceChangePercent")
                     )
+
                 } finally {
                     connection.disconnect()
                 }
 
             } catch (_: Exception) {
+
             } finally {
                 asyncResult.finish()
             }
@@ -131,6 +136,7 @@ class AlarmReceiver : BroadcastReceiver() {
         price: String,
         percent: String
     ) {
+
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(
                 android.Manifest.permission.POST_NOTIFICATIONS
@@ -149,31 +155,35 @@ class AlarmReceiver : BroadcastReceiver() {
         ).getBoolean("sound_enabled", true)
 
         val channelId = if (soundEnabled) {
-            "btc_alerts_sound_v2"
+            "btc_alerts_sound_v3"
         } else {
-            "btc_alerts_silent_v2"
+            "btc_alerts_silent_v3"
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                channelId,
-                if (soundEnabled) "BTC Monitor со звуком"
-                else "BTC Monitor без звука",
-                NotificationManager.IMPORTANCE_HIGH
-            )
 
-            if (soundEnabled) {
-                channel.setSound(
-                    Settings.System.DEFAULT_NOTIFICATION_URI,
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                        .build()
+            if (manager.getNotificationChannel(channelId) == null) {
+
+                val channel = NotificationChannel(
+                    channelId,
+                    if (soundEnabled) "BTC Monitor со звуком"
+                    else "BTC Monitor без звука",
+                    NotificationManager.IMPORTANCE_HIGH
                 )
-            } else {
-                channel.setSound(null, null)
-            }
 
-            manager.createNotificationChannel(channel)
+                if (soundEnabled) {
+                    channel.setSound(
+                        Settings.System.DEFAULT_NOTIFICATION_URI,
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                            .build()
+                    )
+                } else {
+                    channel.setSound(null, null)
+                }
+
+                manager.createNotificationChannel(channel)
+            }
         }
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -189,7 +199,9 @@ class AlarmReceiver : BroadcastReceiver() {
         val notification = builder
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("BTC/USDT — $price USDT")
-            .setContentText("$percent% за 24 часа • Каждые $minutes мин.")
+            .setContentText(
+                "$percent% за 24 часа • Каждые $minutes мин."
+            )
             .setAutoCancel(true)
             .setPriority(Notification.PRIORITY_HIGH)
             .build()
@@ -201,6 +213,7 @@ class AlarmReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
 
         val preferences = context.getSharedPreferences(
@@ -209,6 +222,7 @@ class BootReceiver : BroadcastReceiver() {
         )
 
         listOf(5, 15, 30, 60).forEach { minutes ->
+
             if (preferences.getBoolean("notify_$minutes", false)) {
                 AlarmScheduler.schedule(context, minutes)
             }
