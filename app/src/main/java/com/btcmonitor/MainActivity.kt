@@ -1,3 +1,4 @@
+
 package com.btcmonitor
 
 import android.app.Activity
@@ -83,6 +84,7 @@ class MainActivity : Activity() {
     private val orange = Color.rgb(255, 153, 0)
     private val black = Color.BLACK
     private val white = Color.WHITE
+    private val lavender = Color.rgb(181, 138, 255)
 
     private val client = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -213,7 +215,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        // ЗНАЧОК ВЫБРАННОЙ МОНЕТЫ
+        // ЗНАЧОК МОНЕТЫ
 
         coinIcon = TextView(this).apply {
             textSize = 42f
@@ -243,33 +245,36 @@ class MainActivity : Activity() {
             setSingleLine(true)
         }
 
-        // СТРОКА ВЫБОРА ПАРЫ
+        // ВЫБОР ВАЛЮТНОЙ ПАРЫ
 
         val pairRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-        }
-
-        selectedPairView = TextView(this).apply {
-            textSize = 11.5f
-            setTextColor(Color.LTGRAY)
-            text = "Валютная пара"
-            setSingleLine(true)
-        }
-
-        val changePairButton = TextView(this).apply {
-            text = "  Сменить"
-            textSize = 11f
-            setTextColor(orange)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(4), 0, dp(4), 0)
+            isClickable = true
+            isFocusable = true
             setOnClickListener {
                 showCurrencyPicker()
             }
         }
 
+        selectedPairView = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.LTGRAY)
+            setSingleLine(true)
+            typeface = Typeface.DEFAULT
+        }
+
+        val pairArrow = TextView(this).apply {
+            text = "⌄"
+            textSize = 22f
+            setTextColor(lavender)
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(5), 0, dp(5), 0)
+        }
+
         pairRow.addView(selectedPairView)
-        pairRow.addView(changePairButton)
+        pairRow.addView(pairArrow)
 
         titleColumn.addView(titleView)
         titleColumn.addView(priceView)
@@ -483,8 +488,6 @@ class MainActivity : Activity() {
             )
         )
 
-        // НЕБОЛЬШОЙ ОТСТУП ПОД НАДПИСЬЮ «ВАЛЮТНАЯ ПАРА»
-
         root.addView(
             View(this),
             LinearLayout.LayoutParams(
@@ -568,7 +571,7 @@ class MainActivity : Activity() {
         val coin = currentCoin()
 
         titleView.text = coin.title
-        selectedPairView.text = "Валютная пара: ${coin.title}"
+        selectedPairView.text = coin.title
 
         coinIcon.text = coin.logo
         coinIcon.background = GradientDrawable().apply {
