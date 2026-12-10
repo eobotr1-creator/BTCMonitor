@@ -16,6 +16,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -63,9 +66,9 @@ class MainActivity : Activity() {
     private val candles = mutableListOf<Candle>()
 
     private val green = Color.rgb(0, 235, 90)
-    private val darkGreen = Color.rgb(0, 115, 45)
+    private val darkGreen = Color.rgb(0, 105, 40)
     private val red = Color.rgb(255, 35, 45)
-    private val darkRed = Color.rgb(155, 20, 30)
+    private val darkRed = Color.rgb(125, 15, 30)
     private val orange = Color.rgb(255, 153, 0)
     private val black = Color.BLACK
     private val white = Color.WHITE
@@ -102,6 +105,35 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             if (bold) typeface = Typeface.DEFAULT_BOLD
         }
+    }
+
+    private fun setLevelText(
+        view: TextView,
+        name: String,
+        value: Double?,
+        labelColor: Int
+    ) {
+        val label = "$name   "
+        val price = formatPrice(value)
+        val fullText = label + price
+
+        val styled = SpannableString(fullText)
+
+        styled.setSpan(
+            ForegroundColorSpan(labelColor),
+            0,
+            label.length,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+
+        styled.setSpan(
+            ForegroundColorSpan(white),
+            label.length,
+            fullText.length,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+
+        view.text = styled
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -782,10 +814,10 @@ class MainActivity : Activity() {
 
             val levels = results["5m"] ?: PriceLevels()
 
-            s1View.text = "S1   ${formatPrice(levels.s1)}"
-            s2View.text = "S2   ${formatPrice(levels.s2)}"
-            r1View.text = "R1   ${formatPrice(levels.r1)}"
-            r2View.text = "R2   ${formatPrice(levels.r2)}"
+            setLevelText(s1View, "S1", levels.s1, green)
+            setLevelText(s2View, "S2", levels.s2, green)
+            setLevelText(r1View, "R1", levels.r1, red)
+            setLevelText(r2View, "R2", levels.r2, red)
 
             chartView.setLevels(
                 levels.s1,
@@ -987,9 +1019,11 @@ private class CandleChartView(
         style = Paint.Style.FILL
     }
 
+    // УВЕЛИЧЕННЫЙ ШРИФТ МЕТОК И ЦЕННИКОВ
+
     private val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = dp(10f)
+        textSize = dp(12f)
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
     }
@@ -1097,7 +1131,11 @@ private class CandleChartView(
         val left = dp(5f)
         val top = dp(8f)
         val right = width - dp(78f)
-        val bottom = height - dp(35f)
+
+        // СЖАТИЕ ТОЛЬКО ОБЛАСТИ ГРАФИКА ПО ВЕРТИКАЛИ НА 30%
+
+        val originalBottom = height - dp(35f)
+        val bottom = top + (originalBottom - top) * 0.70f
 
         if (right <= left || bottom <= top) return
 
@@ -1227,9 +1265,11 @@ private class CandleChartView(
 
             val levelY = y(value)
 
+            // ЛИНИИ СДЕЛАНЫ ТОЛЩЕ
+
             val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.color = color
-                strokeWidth = dp(1.5f)
+                strokeWidth = dp(2.2f)
                 style = Paint.Style.STROKE
             }
 
@@ -1241,10 +1281,10 @@ private class CandleChartView(
                 linePaint
             )
 
-            // Метка слева
+            // УВЕЛИЧЕННАЯ МЕТКА СЛЕВА
 
-            val labelWidth = dp(39f)
-            val labelHeight = dp(25f)
+            val labelWidth = dp(43f)
+            val labelHeight = dp(28f)
 
             tagPaint.color = color
 
@@ -1269,7 +1309,7 @@ private class CandleChartView(
                 tagTextPaint
             )
 
-            // Ценник справа
+            // УВЕЛИЧЕННЫЙ ЦЕННИК СПРАВА
 
             val priceText = String.format(
                 Locale.US,
@@ -1278,7 +1318,7 @@ private class CandleChartView(
             )
 
             val tagWidth = dp(94f)
-            val tagHeight = dp(25f)
+            val tagHeight = dp(28f)
 
             val priceRect = RectF(
                 right + dp(3f),
@@ -1302,10 +1342,13 @@ private class CandleChartView(
             )
         }
 
-        drawLevel(support1, "S1", Color.rgb(0, 135, 45))
-        drawLevel(support2, "S2", Color.rgb(165, 25, 30))
-        drawLevel(resistance1, "R1", Color.rgb(0, 135, 45))
-        drawLevel(resistance2, "R2", Color.rgb(165, 25, 30))
+        // S1 И R1 — ТЁМНО-ЗЕЛЁНЫЕ
+        // S2 И R2 — ТЁМНО-БОРДОВЫЕ
+
+        drawLevel(support1, "S1", Color.rgb(0, 105, 40))
+        drawLevel(support2, "S2", Color.rgb(125, 15, 30))
+        drawLevel(resistance1, "R1", Color.rgb(0, 105, 40))
+        drawLevel(resistance2, "R2", Color.rgb(125, 15, 30))
 
         // СВЕЧИ
 
@@ -1342,7 +1385,7 @@ private class CandleChartView(
             )
         }
 
-        // ВРЕМЕННЫЕ МЕТКИ
+        // ВРЕМЕННЫЕ МЕТКИ ПОД СЖАТЫМ ГРАФИКОМ
 
         val formatter = SimpleDateFormat("HH:mm", Locale.US)
 
@@ -1356,7 +1399,7 @@ private class CandleChartView(
             canvas.drawText(
                 formatter.format(Date(candle.time)),
                 x,
-                height - dp(5f),
+                bottom + dp(20f),
                 timePaint
             )
         }
