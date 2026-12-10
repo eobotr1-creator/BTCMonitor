@@ -305,7 +305,7 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
         }
 
-        // БЕЛАЯ СТРЕЛКА ВЫБОРА ПАРЫ
+        // СТРЕЛКА ВЫБОРА ПАРЫ
 
         val pairArrow = TextView(this).apply {
             text = "▾"
@@ -378,7 +378,7 @@ class MainActivity : Activity() {
         listOf(5, 15, 30, 60).forEach { minutes ->
 
             val toggle = Switch(this).apply {
-                text = "Уведомления каждые $minutes минут"
+                text = "Каждые $minutes минут"
                 textSize = 14f
                 setTextColor(white)
 
@@ -533,8 +533,6 @@ class MainActivity : Activity() {
             )
         )
 
-        // НЕМНОГО БОЛЬШЕ ОТСТУПА ПЕРЕД ГРАФИКОМ
-
         root.addView(
             View(this),
             LinearLayout.LayoutParams(
@@ -610,7 +608,7 @@ class MainActivity : Activity() {
         handler.postDelayed(supportRefreshTask, 60_000)
     }
 
-    // ОБНОВЛЕНИЕ ЗАГОЛОВКА И ФИРМЕННОГО ЗНАЧКА
+    // ОБНОВЛЕНИЕ ЗАГОЛОВКА И ЗНАЧКА
 
     private fun updateCurrencyHeader() {
         if (!::coinIcon.isInitialized) return
@@ -795,7 +793,7 @@ class MainActivity : Activity() {
         })
     }
 
-    // СВЕЧИ ГРАФИКА 15 МИНУТ
+    // СВЕЧИ ГРАФИКА 5 МИНУТ
 
     private fun fetchCandles() {
         val symbol = selectedSymbol
@@ -803,7 +801,7 @@ class MainActivity : Activity() {
         val request = Request.Builder()
             .url(
                 "https://api.binance.com/api/v3/klines" +
-                    "?symbol=$symbol&interval=15m&limit=100"
+                    "?symbol=$symbol&interval=5m&limit=100"
             )
             .build()
 
@@ -852,11 +850,13 @@ class MainActivity : Activity() {
         })
     }
 
+    // ОБНОВЛЕНИЕ ТЕКУЩЕЙ ПЯТИМИНУТНОЙ СВЕЧИ
+
     private fun updateLiveCandle() {
         if (currentPrice <= 0.0 || candles.isEmpty()) return
 
         val bucket =
-            (System.currentTimeMillis() / 900_000L) * 900_000L
+            (System.currentTimeMillis() / 300_000L) * 300_000L
 
         val last = candles.last()
         val price = currentPrice
@@ -1308,6 +1308,11 @@ private class CandleChartView(
     private var visibleCount = 40
     private var offsetFromLatest = 0f
 
+    // ОТСТУП ПОСЛЕДНЕЙ СВЕЧИ ОТ ПРАВОЙ РАМКИ
+    // 38dp — примерно 1 сантиметр
+
+    private val rightCandleGap = 38f
+
     fun setLevels(
         s1: Double?,
         s2: Double?,
@@ -1364,7 +1369,9 @@ private class CandleChartView(
                 distanceX: Float,
                 distanceY: Float
             ): Boolean {
-                val plotWidth = width - dp(88f)
+                val plotWidth =
+                    width - dp(88f) - dp(rightCandleGap)
+
                 val step = plotWidth / visibleCount.coerceAtLeast(1)
 
                 if (step > 0f) {
@@ -1455,7 +1462,11 @@ private class CandleChartView(
                 (priceBottom - top)
         }
 
-        val plotWidth = right - left
+        // ШИРИНА ОБЛАСТИ СВЕЧЕЙ С ПРАВЫМ ОТСТУПОМ
+
+        val plotWidth = right - left - dp(rightCandleGap)
+
+        if (plotWidth <= 0f) return
 
         val candleWidth = (
             plotWidth / shown.size * 0.62f
