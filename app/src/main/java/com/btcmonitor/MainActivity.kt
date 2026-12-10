@@ -72,6 +72,8 @@ class MainActivity : Activity() {
 
     private var socket: WebSocket? = null
     private var destroyed = false
+
+    @Volatile
     private var connectionGeneration = 0
 
     private val candles = mutableListOf<Candle>()
@@ -211,7 +213,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        // ДИНАМИЧЕСКИЙ ЗНАЧОК ВЫБРАННОЙ МОНЕТЫ
+        // ЗНАЧОК ВЫБРАННОЙ МОНЕТЫ
 
         coinIcon = TextView(this).apply {
             textSize = 42f
@@ -249,9 +251,10 @@ class MainActivity : Activity() {
         }
 
         selectedPairView = TextView(this).apply {
-            textSize = 10.5f
+            textSize = 11.5f
             setTextColor(Color.LTGRAY)
-            text = "Выбранная пара"
+            text = "Валютная пара"
+            setSingleLine(true)
         }
 
         val changePairButton = TextView(this).apply {
@@ -294,7 +297,7 @@ class MainActivity : Activity() {
 
         header.addView(
             titleColumn,
-            LinearLayout.LayoutParams(0, dp(84), 1f)
+            LinearLayout.LayoutParams(0, dp(96), 1f)
         )
 
         header.addView(
@@ -381,7 +384,7 @@ class MainActivity : Activity() {
 
         chartView = CandleChartView(this)
 
-        // НИЖНЯЯ ТАБЛИЦА: ТРИ ПОДДЕРЖКИ И ТРИ СОПРОТИВЛЕНИЯ
+        // НИЖНЯЯ ТАБЛИЦА УРОВНЕЙ
 
         val levelsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -468,7 +471,7 @@ class MainActivity : Activity() {
             header,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(88)
+                dp(100)
             )
         )
 
@@ -477,6 +480,16 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        // НЕБОЛЬШОЙ ОТСТУП ПОД НАДПИСЬЮ «ВАЛЮТНАЯ ПАРА»
+
+        root.addView(
+            View(this),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(10)
             )
         )
 
@@ -555,7 +568,7 @@ class MainActivity : Activity() {
         val coin = currentCoin()
 
         titleView.text = coin.title
-        selectedPairView.text = "Выбранная пара: ${coin.title}"
+        selectedPairView.text = "Валютная пара: ${coin.title}"
 
         coinIcon.text = coin.logo
         coinIcon.background = GradientDrawable().apply {
@@ -587,7 +600,7 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // ПОЛНОЕ ПЕРЕКЛЮЧЕНИЕ НА НОВУЮ ПАРУ
+    // ПЕРЕКЛЮЧЕНИЕ НА НОВУЮ ПАРУ
 
     private fun changeCurrency(newSymbol: String) {
         if (coinOptions.none { it.symbol == newSymbol }) return
@@ -598,23 +611,19 @@ class MainActivity : Activity() {
             .putString("selected_symbol", newSymbol)
             .apply()
 
-        // Отключаем старое соединение и блокируем его запоздавшие сообщения.
         connectionGeneration++
         socket?.cancel()
         socket = null
         handler.removeCallbacks(reconnectTask)
 
-        // Удаляем старые рыночные данные.
         currentPrice = 0.0
         currentPercent = 0.0
         candles.clear()
 
-        // Обновляем верхнюю часть.
         updateCurrencyHeader()
         priceView.text = "Загрузка..."
         priceView.setTextColor(white)
 
-        // Очищаем график и все шесть уровней.
         chartView.setCandles(emptyList())
         chartView.setLevels(
             null, null, null,
@@ -628,7 +637,6 @@ class MainActivity : Activity() {
         setLevelText(r2View, "R2", null, green)
         setLevelText(r3View, "R3", null, green)
 
-        // Запрашиваем данные уже для новой пары.
         fetchLatestPrice()
         fetchCandles()
         fetchSupportResistance()
@@ -1011,7 +1019,7 @@ class MainActivity : Activity() {
         )
     }
 
-    // WEBSOCKET BINANCE ДЛЯ ВЫБРАННОЙ ПАРЫ
+    // WEBSOCKET BINANCE
 
     private fun connectToBinance() {
         if (destroyed) return
