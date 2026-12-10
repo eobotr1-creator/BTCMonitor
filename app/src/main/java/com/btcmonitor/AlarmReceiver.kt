@@ -14,35 +14,83 @@ import androidx.core.app.NotificationManagerCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class AlarmReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        val minutes = intent.getIntExtra(AlarmScheduler.EXTRA_MINUTES, 0)
+        val minutes = intent.getIntExtra(
+            AlarmScheduler.EXTRA_MINUTES,
+            0
+        )
+
         if (minutes <= 0) return
 
         val pendingResult = goAsync()
 
         Thread {
             try {
+                val prefs = context.getSharedPreferences(
+                    "btc_settings",
+                    Context.MODE_PRIVATE
+                )
+
+                val symbol = prefs.getString(
+                    "selected_symbol",
+                    "BTCUSDT"
+                ) ?: "BTCUSDT"
+
+                val pairName = when (symbol) {
+                    "BTCUSDT" -> "BTC/USDT"
+                    "ETHUSDT" -> "ETH/USDT"
+                    "BNBUSDT" -> "BNB/USDT"
+                    "SOLUSDT" -> "SOL/USDT"
+                    "XRPUSDT" -> "XRP/USDT"
+                    "DOGEUSDT" -> "DOGE/USDT"
+                    "ADAUSDT" -> "ADA/USDT"
+                    "LTCUSDT" -> "LTC/USDT"
+                    else -> "BTC/USDT"
+                }
+
                 val client = OkHttpClient.Builder()
                     .callTimeout(15, TimeUnit.SECONDS)
                     .build()
 
                 val request = Request.Builder()
-                    .url("https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT")
+                    .url(
+                        "https://api.binance.com/api/v3/ticker/price?symbol=$symbol"
+                    )
                     .build()
 
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@use
 
-                    val json = JSONObject(response.body?.string() ?: return@use)
+                    val json = JSONObject(
+                        response.body?.string() ?: return@use
+                    )
+
                     val price = json.getString("price").toDouble()
-                    showNotification(context, minutes, price)
+
+                    val currentSymbol = prefs.getString(
+                        "selected_symbol",
+                        "BTCUSDT"
+                    ) ?: "BTCUSDT"
+
+                    // Не отправляем цену старой пары,
+                    // если пользователь уже переключился.
+                    if (currentSymbol == symbol) {
+                        showNotification(
+                            context,
+                            minutes,
+                            pairName,
+                            price
+                        )
+                    }
                 }
+
             } catch (_: Exception) {
-                // Ошибка сети: уведомление о цене не отправляется.
+                // При ошибке сети уведомление не отправляется.
             } finally {
                 val prefs = context.getSharedPreferences(
                     "btc_settings",
@@ -58,33 +106,56 @@ class AlarmReceiver : BroadcastReceiver() {
         }.start()
     }
 
-    private fun showNotification(context: Context, minutes: Int, price: Double) {
+    private fun showNotification(
+        context: Context,
+        minutes: Int,
+        pairName: String,
+        price: Double
+    ) {
         val prefs = context.getSharedPreferences(
             "btc_settings",
             Context.MODE_PRIVATE
         )
-        val soundEnabled = prefs.getBoolean("sound_enabled", true)
 
-        val channelId = if (soundEnabled) CHANNEL_SOUND else CHANNEL_SILENT
+        val soundEnabled = prefs.getBoolean(
+            "sound_enabled",
+            true
+        )
+
+        val channelId = if (soundEnabled) {
+            CHANNEL_SOUND
+        } else {
+            CHANNEL_SILENT
+        }
+
         createChannels(context)
 
         val openApp = PendingIntent.getActivity(
             context,
             100,
             Intent(context, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
         )
 
-        val formattedPrice = String.format("%,.2f", price)
+        val formattedPrice = String.format(
+            Locale.US,
+            "%,.2f",
+            price
+        )
 
-        val notification = NotificationCompat.Builder(context, channelId)
+        val notification = NotificationCompat.Builder(
+            context,
+            channelId
+        )
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
             .setContentTitle("BTC Monitor")
-            .setContentText("BTC/USDT: \$${formattedPrice}")
+            .setContentText("$pairName: \$${formattedPrice}")
             .setStyle(
                 NotificationCompat.BigTextStyle()
                     .bigText(
-                        "Текущий курс Bitcoin: \$${formattedPrice}\nИнтервал: $minutes мин."
+                        "Текущий курс $pairName: \$${formattedPrice}\n" +
+                            "Интервал: $minutes мин."
                     )
             )
             .setContentIntent(openApp)
@@ -93,7 +164,9 @@ class AlarmReceiver : BroadcastReceiver() {
             .build()
 
         try {
-            NotificationManagerCompat.from(context).notify(minutes, notification)
+            NotificationManagerCompat
+                .from(context)
+                .notify(minutes, notification)
         } catch (_: SecurityException) {
             // Нет разрешения на уведомления.
         }
@@ -110,9 +183,13 @@ class AlarmReceiver : BroadcastReceiver() {
                 "Уведомления с звуком",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Уведомления о курсе Bitcoin со звуком"
+                description =
+                    "Уведомления о курсе выбранной пары со звуком"
+
                 setSound(
-                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+                    RingtoneManager.getDefaultUri(
+                        RingtoneManager.TYPE_NOTIFICATION
+                    ),
                     null
                 )
             }
@@ -122,7 +199,9 @@ class AlarmReceiver : BroadcastReceiver() {
                 "Уведомления без звука",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Уведомления о курсе Bitcoin без звука"
+                description =
+                    "Уведомления о курсе выбранной пары без звука"
+
                 setSound(null, null)
                 enableVibration(false)
             }
