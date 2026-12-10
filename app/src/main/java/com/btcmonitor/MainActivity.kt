@@ -49,8 +49,10 @@ class MainActivity : Activity() {
 
     private lateinit var s1View: TextView
     private lateinit var s2View: TextView
+    private lateinit var s3View: TextView
     private lateinit var r1View: TextView
     private lateinit var r2View: TextView
+    private lateinit var r3View: TextView
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -153,8 +155,6 @@ class MainActivity : Activity() {
             isAppearanceLightNavigationBars = false
         }
 
-        // ГЛАВНЫЙ ЭКРАН
-
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -169,12 +169,15 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
+        // ЗНАЧОК BITCOIN УМЕНЬШЕН НА 15%
+
         val bitcoinIcon = TextView(this).apply {
             text = "₿"
-            textSize = 59f
+            textSize = 50f
             setTextColor(white)
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
+
             setBackground(
                 android.graphics.drawable.GradientDrawable().apply {
                     shape = android.graphics.drawable.GradientDrawable.OVAL
@@ -212,6 +215,7 @@ class MainActivity : Activity() {
             textSize = 30f
             setTextColor(white)
             gravity = Gravity.CENTER
+
             setOnClickListener {
                 settingsPanel.visibility =
                     if (settingsPanel.visibility == View.VISIBLE)
@@ -223,7 +227,7 @@ class MainActivity : Activity() {
 
         header.addView(
             bitcoinIcon,
-            LinearLayout.LayoutParams(dp(78), dp(78))
+            LinearLayout.LayoutParams(dp(66), dp(66))
         )
 
         header.addView(
@@ -313,7 +317,7 @@ class MainActivity : Activity() {
 
         chartView = CandleChartView(this)
 
-        // НИЖНЯЯ ТАБЛИЦА УРОВНЕЙ
+        // НИЖНЯЯ ТАБЛИЦА: ТРИ ПОДДЕРЖКИ И ТРИ СОПРОТИВЛЕНИЯ
 
         val levelsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -334,12 +338,11 @@ class MainActivity : Activity() {
 
         fun levelRow(
             name: String,
-            color: Int,
-            initial: String
+            color: Int
         ): TextView {
             return TextView(this).apply {
-                text = "$name   $initial"
-                textSize = 16.5f
+                text = "$name   —"
+                textSize = 15.5f
                 setTextColor(color)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER_VERTICAL
@@ -348,42 +351,37 @@ class MainActivity : Activity() {
             }
         }
 
-        s1View = levelRow("S1", green, "—")
-        s2View = levelRow("S2", green, "—")
-        r1View = levelRow("R1", red, "—")
-        r2View = levelRow("R2", red, "—")
+        // S1 / S2 / S3 — КРАСНЫЕ
 
-        leftLevels.addView(
-            s1View,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(36)
-            )
-        )
+        s1View = levelRow("S1", red)
+        s2View = levelRow("S2", red)
+        s3View = levelRow("S3", red)
 
-        leftLevels.addView(
-            s2View,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(36)
-            )
-        )
+        // R1 / R2 / R3 — ЗЕЛЁНЫЕ
 
-        rightLevels.addView(
-            r1View,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(36)
-            )
-        )
+        r1View = levelRow("R1", green)
+        r2View = levelRow("R2", green)
+        r3View = levelRow("R3", green)
 
-        rightLevels.addView(
-            r2View,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(36)
+        listOf(s1View, s2View, s3View).forEach { view ->
+            leftLevels.addView(
+                view,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(31)
+                )
             )
-        )
+        }
+
+        listOf(r1View, r2View, r3View).forEach { view ->
+            rightLevels.addView(
+                view,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(31)
+                )
+            )
+        }
 
         val separator = View(this).apply {
             setBackgroundColor(Color.rgb(130, 130, 145))
@@ -391,17 +389,17 @@ class MainActivity : Activity() {
 
         levelsPanel.addView(
             leftLevels,
-            LinearLayout.LayoutParams(0, dp(74), 1f)
+            LinearLayout.LayoutParams(0, dp(96), 1f)
         )
 
         levelsPanel.addView(
             separator,
-            LinearLayout.LayoutParams(dp(1), dp(72))
+            LinearLayout.LayoutParams(dp(1), dp(92))
         )
 
         levelsPanel.addView(
             rightLevels,
-            LinearLayout.LayoutParams(0, dp(74), 1f)
+            LinearLayout.LayoutParams(0, dp(96), 1f)
         )
 
         // РАСПОЛОЖЕНИЕ ЭЛЕМЕНТОВ
@@ -422,7 +420,7 @@ class MainActivity : Activity() {
             )
         )
 
-        // ГРАФИК УМЕНЬШЕН ПО ВЫСОТЕ НА 20%
+        // ГРАФИК НЕ СЖИМАЕМ
 
         root.addView(
             chartView,
@@ -439,11 +437,9 @@ class MainActivity : Activity() {
             levelsPanel,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(78)
+                dp(100)
             )
         )
-
-        // ОСТАВШЕЕСЯ ПРОСТРАНСТВО ВНИЗУ
 
         root.addView(
             View(this),
@@ -479,7 +475,7 @@ class MainActivity : Activity() {
         ) {
             requestPermissions(
                 arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
-                100
+                REQUEST_NOTIFICATIONS
             )
         }
 
@@ -591,7 +587,7 @@ class MainActivity : Activity() {
         })
     }
 
-    // СВЕЧИ 15 МИНУТ
+    // СВЕЧИ ГРАФИКА 15 МИНУТ
 
     private fun fetchCandles() {
         val request = Request.Builder()
@@ -684,84 +680,72 @@ class MainActivity : Activity() {
         updatePriceViews()
     }
 
-    // УРОВНИ ПОДДЕРЖКИ И СОПРОТИВЛЕНИЯ
+    // УРОВНИ BINANCE ЗА ПОСЛЕДНИЕ 24 ЧАСА
 
     private fun fetchSupportResistance() {
-        val intervals = listOf("5m", "15m", "1h")
-        val results = mutableMapOf<String, PriceLevels>()
-        val lock = Any()
 
-        intervals.forEach { interval ->
-            val request = Request.Builder()
-                .url(
-                    "https://api.binance.com/api/v3/klines" +
-                        "?symbol=BTCUSDT&interval=$interval&limit=500"
-                )
-                .build()
+        // 288 свечей по 5 минут = 24 часа
 
-            client.newCall(request).enqueue(object : Callback {
-                override fun onFailure(call: Call, e: java.io.IOException) {
-                    synchronized(lock) {
-                        results[interval] = PriceLevels()
-                        if (results.size == intervals.size) {
-                            showSupportResistance(results.toMap())
-                        }
-                    }
-                }
+        val request = Request.Builder()
+            .url(
+                "https://api.binance.com/api/v3/klines" +
+                    "?symbol=BTCUSDT&interval=5m&limit=288"
+            )
+            .build()
 
-                override fun onResponse(call: Call, response: Response) {
-                    response.use {
-                        try {
-                            if (!it.isSuccessful) {
-                                synchronized(lock) {
-                                    results[interval] = PriceLevels()
-                                    if (results.size == intervals.size) {
-                                        showSupportResistance(results.toMap())
-                                    }
-                                }
-                                return
-                            }
+        client.newCall(request).enqueue(object : Callback {
 
-                            val array = JSONArray(it.body?.string() ?: "")
-                            val data = mutableListOf<Candle>()
+            override fun onFailure(
+                call: Call,
+                e: java.io.IOException
+            ) {
+            }
 
-                            for (i in 0 until array.length()) {
-                                val row = array.getJSONArray(i)
-                                data.add(
-                                    Candle(
-                                        row.getLong(0),
-                                        row.getString(1).toDouble(),
-                                        row.getString(2).toDouble(),
-                                        row.getString(3).toDouble(),
-                                        row.getString(4).toDouble(),
-                                        row.getString(5).toDouble()
-                                    )
+            override fun onResponse(
+                call: Call,
+                response: Response
+            ) {
+                response.use {
+                    if (!it.isSuccessful) return
+
+                    try {
+                        val array = JSONArray(it.body?.string() ?: return)
+                        val data = mutableListOf<Candle>()
+
+                        for (i in 0 until array.length()) {
+                            val row = array.getJSONArray(i)
+
+                            data.add(
+                                Candle(
+                                    row.getLong(0),
+                                    row.getString(1).toDouble(),
+                                    row.getString(2).toDouble(),
+                                    row.getString(3).toDouble(),
+                                    row.getString(4).toDouble(),
+                                    row.getString(5).toDouble()
                                 )
-                            }
+                            )
+                        }
 
-                            val result = calculateLevels(data)
+                        val levels = calculateLevels(data)
 
-                            synchronized(lock) {
-                                results[interval] = result
-                                if (results.size == intervals.size) {
-                                    showSupportResistance(results.toMap())
-                                }
-                            }
-                        } catch (_: Exception) {
-                            synchronized(lock) {
-                                results[interval] = PriceLevels()
-                                if (results.size == intervals.size) {
-                                    showSupportResistance(results.toMap())
-                                }
+                        handler.post {
+                            if (!destroyed) {
+                                showSupportResistance(levels)
                             }
                         }
+
+                    } catch (_: Exception) {
                     }
                 }
-            })
-        }
+            }
+        })
     }
 
+    // РАСЧЁТ ШЕСТИ УРОВНЕЙ
+
     private fun calculateLevels(data: List<Candle>): PriceLevels {
+
         if (data.size < 10) return PriceLevels()
 
         val price = currentPrice.takeIf { it > 0.0 }
@@ -770,7 +754,10 @@ class MainActivity : Activity() {
         val lows = mutableListOf<Double>()
         val highs = mutableListOf<Double>()
 
+        // Поиск локальных минимумов и максимумов
+
         for (i in 2 until data.size - 2) {
+
             val candle = data[i]
 
             if (
@@ -778,62 +765,109 @@ class MainActivity : Activity() {
                 candle.low < data[i - 2].low &&
                 candle.low <= data[i + 1].low &&
                 candle.low <= data[i + 2].low
-            ) lows.add(candle.low)
+            ) {
+                lows.add(candle.low)
+            }
 
             if (
                 candle.high > data[i - 1].high &&
                 candle.high > data[i - 2].high &&
                 candle.high >= data[i + 1].high &&
                 candle.high >= data[i + 2].high
-            ) highs.add(candle.high)
+            ) {
+                highs.add(candle.high)
+            }
         }
 
-        fun nearest(values: List<Double>, below: Boolean): List<Double> {
+        // Первые два уровня — ближайшие значимые зоны
+
+        fun nearest(
+            values: List<Double>,
+            below: Boolean,
+            excluded: Double
+        ): List<Double> {
+
             val sorted = values
-                .filter { if (below) it < price else it > price }
-                .sortedBy { abs(it - price) }
+                .filter {
+                    if (below) it < price else it > price
+                }
+                .filter {
+                    abs(it - excluded) / excluded >= 0.0015
+                }
+                .sortedBy {
+                    abs(it - price)
+                }
 
             val result = mutableListOf<Double>()
 
             for (value in sorted) {
-                if (result.none { abs(it - value) / value < 0.0015 }) {
+
+                if (
+                    result.none {
+                        abs(it - value) / value < 0.0015
+                    }
+                ) {
                     result.add(value)
                 }
+
                 if (result.size == 2) break
             }
 
             return result
         }
 
-        val supports = nearest(lows, true)
-        val resistances = nearest(highs, false)
+        // S3 — самая глубокая поддержка за 24 часа
+
+        val deepestSupport = data.minOf { it.low }
+
+        // R3 — самое высокое сопротивление за 24 часа
+
+        val highestResistance = data.maxOf { it.high }
+
+        val supports = nearest(
+            lows,
+            true,
+            deepestSupport
+        )
+
+        val resistances = nearest(
+            highs,
+            false,
+            highestResistance
+        )
 
         return PriceLevels(
-            supports.getOrNull(0),
-            supports.getOrNull(1),
-            resistances.getOrNull(0),
-            resistances.getOrNull(1)
+            s1 = supports.getOrNull(0),
+            s2 = supports.getOrNull(1),
+            s3 = deepestSupport,
+            r1 = resistances.getOrNull(0),
+            r2 = resistances.getOrNull(1),
+            r3 = highestResistance
         )
     }
 
-    private fun showSupportResistance(results: Map<String, PriceLevels>) {
-        handler.post {
-            if (destroyed || !::s1View.isInitialized) return@post
+    // ОБНОВЛЕНИЕ НИЖНЕЙ ТАБЛИЦЫ
 
-            val levels = results["5m"] ?: PriceLevels()
+    private fun showSupportResistance(levels: PriceLevels) {
 
-            setLevelText(s1View, "S1", levels.s1, green)
-            setLevelText(s2View, "S2", levels.s2, green)
-            setLevelText(r1View, "R1", levels.r1, red)
-            setLevelText(r2View, "R2", levels.r2, red)
+        if (destroyed || !::s1View.isInitialized) return
 
-            chartView.setLevels(
-                levels.s1,
-                levels.s2,
-                levels.r1,
-                levels.r2
-            )
-        }
+        setLevelText(s1View, "S1", levels.s1, red)
+        setLevelText(s2View, "S2", levels.s2, red)
+        setLevelText(s3View, "S3", levels.s3, red)
+
+        setLevelText(r1View, "R1", levels.r1, green)
+        setLevelText(r2View, "R2", levels.r2, green)
+        setLevelText(r3View, "R3", levels.r3, green)
+
+        chartView.setLevels(
+            levels.s1,
+            levels.s2,
+            levels.s3,
+            levels.r1,
+            levels.r2,
+            levels.r3
+        )
     }
 
     // WEBSOCKET BINANCE
@@ -851,9 +885,16 @@ class MainActivity : Activity() {
             request,
             object : WebSocketListener() {
 
-                override fun onOpen(webSocket: WebSocket, response: Response) {}
+                override fun onOpen(
+                    webSocket: WebSocket,
+                    response: Response
+                ) {
+                }
 
-                override fun onMessage(webSocket: WebSocket, text: String) {
+                override fun onMessage(
+                    webSocket: WebSocket,
+                    text: String
+                ) {
                     try {
                         val data = JSONObject(text)
                         currentPrice = data.getDouble("c")
@@ -948,8 +989,10 @@ private data class Candle(
 private data class PriceLevels(
     val s1: Double? = null,
     val s2: Double? = null,
+    val s3: Double? = null,
     val r1: Double? = null,
-    val r2: Double? = null
+    val r2: Double? = null,
+    val r3: Double? = null
 )
 
 // ГРАФИК
@@ -966,8 +1009,6 @@ private class CandleChartView(
         strokeWidth = dp(0.8f)
         style = Paint.Style.STROKE
     }
-
-    // ОРАНЖЕВАЯ РАМКА КАК ЗНАЧОК BITCOIN
 
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(255, 153, 0)
@@ -1029,8 +1070,6 @@ private class CandleChartView(
         style = Paint.Style.FILL
     }
 
-    // РАЗМЕРЫ ШРИФТОВ НЕ ИЗМЕНЕНЫ
-
     private val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = dp(12f)
@@ -1042,8 +1081,11 @@ private class CandleChartView(
 
     private var support1: Double? = null
     private var support2: Double? = null
+    private var support3: Double? = null
+
     private var resistance1: Double? = null
     private var resistance2: Double? = null
+    private var resistance3: Double? = null
 
     private var visibleCount = 40
     private var offsetFromLatest = 0f
@@ -1051,29 +1093,39 @@ private class CandleChartView(
     fun setLevels(
         s1: Double?,
         s2: Double?,
+        s3: Double?,
         r1: Double?,
-        r2: Double?
+        r2: Double?,
+        r3: Double?
     ) {
         support1 = s1
         support2 = s2
+        support3 = s3
+
         resistance1 = r1
         resistance2 = r2
+        resistance3 = r3
+
         invalidate()
     }
 
     fun setCandles(data: List<Candle>) {
         values = data.toList()
+
         offsetFromLatest = offsetFromLatest.coerceIn(
             0f,
             (values.size - 1).coerceAtLeast(0).toFloat()
         )
+
         invalidate()
     }
 
     private val scaleDetector = ScaleGestureDetector(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+
             override fun onScale(detector: ScaleGestureDetector): Boolean {
+
                 visibleCount = (
                     visibleCount / detector.scaleFactor
                 ).toInt().coerceIn(15, 100)
@@ -1096,6 +1148,7 @@ private class CandleChartView(
                 distanceX: Float,
                 distanceY: Float
             ): Boolean {
+
                 val plotWidth = width - dp(88f)
                 val step = plotWidth / visibleCount.coerceAtLeast(1)
 
@@ -1115,7 +1168,9 @@ private class CandleChartView(
     )
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+
         parent?.requestDisallowInterceptTouchEvent(true)
+
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
 
@@ -1141,9 +1196,6 @@ private class CandleChartView(
         val left = dp(5f)
         val top = dp(8f)
         val right = width - dp(78f)
-
-        // ОБЛАСТЬ ГРАФИКА
-
         val bottom = height - dp(35f)
 
         if (right <= left || bottom <= top) return
@@ -1173,10 +1225,12 @@ private class CandleChartView(
 
         val minPrice = shown.minOf { it.low }
         val maxPrice = shown.maxOf { it.high }
-        val rawSpread = maxPrice - minPrice
 
+        val rawSpread = maxPrice - minPrice
         val spread = rawSpread.coerceAtLeast(1.0)
+
         val padding = spread * 0.09
+
         val chartMin = minPrice - padding
         val chartMax = maxPrice + padding
         val totalSpread = chartMax - chartMin
@@ -1193,13 +1247,20 @@ private class CandleChartView(
             plotWidth / shown.size * 0.62f
         ).coerceAtLeast(dp(2f))
 
-        // СЕТКА И ЦЕНЫ СПРАВА
+        // СЕТКА И ЦЕНЫ
 
         for (i in 0..4) {
+
             val gridY = top +
                 (priceBottom - top) * i / 4f
 
-            canvas.drawLine(left, gridY, right, gridY, gridPaint)
+            canvas.drawLine(
+                left,
+                gridY,
+                right,
+                gridY,
+                gridPaint
+            )
 
             val priceAtLine = chartMax -
                 totalSpread * i / 4.0
@@ -1218,7 +1279,7 @@ private class CandleChartView(
             )
         }
 
-        // ВСЕ ЧЕТЫРЕ СТОРОНЫ РАМКИ ОРАНЖЕВЫЕ
+        // ОРАНЖЕВАЯ РАМКА
 
         canvas.drawLine(left, top, right, top, borderPaint)
         canvas.drawLine(left, top, left, bottom, borderPaint)
@@ -1239,7 +1300,9 @@ private class CandleChartView(
             ?.coerceAtLeast(0.000001) ?: 1.0
 
         shown.forEachIndexed { index, candle ->
-            val x = left + (index + 0.5f) * plotWidth / shown.size
+
+            val x = left +
+                (index + 0.5f) * plotWidth / shown.size
 
             val barHeight = (
                 candle.volume / maxVolume
@@ -1260,13 +1323,17 @@ private class CandleChartView(
             )
         }
 
-        // ЛИНИИ S1 / S2 / R1 / R2
+        // ШЕСТЬ ЛИНИЙ ПОДДЕРЖКИ И СОПРОТИВЛЕНИЯ
 
         fun drawLevel(
             value: Double?,
             name: String,
             color: Int
         ) {
+
+            // Если уровень за пределами графика,
+            // он не сжимает масштаб и не рисуется.
+
             if (
                 value == null ||
                 value < chartMin ||
@@ -1289,8 +1356,7 @@ private class CandleChartView(
                 linePaint
             )
 
-            // ЛЕВЫЕ ПРЯМОУГОЛЬНИКИ НЕМНОГО УМЕНЬШЕНЫ
-            // ШРИФТ НЕ ИЗМЕНЁН
+            // ЛЕВАЯ МЕТКА
 
             val labelWidth = dp(31f)
             val labelHeight = dp(19f)
@@ -1318,8 +1384,7 @@ private class CandleChartView(
                 tagTextPaint
             )
 
-            // ПРАВЫЕ ЦЕННИКИ НЕМНОГО УМЕНЬШЕНЫ
-            // ШРИФТ НЕ ИЗМЕНЁН
+            // ПРАВАЯ ЦЕНА
 
             val priceText = String.format(
                 Locale.US,
@@ -1352,23 +1417,52 @@ private class CandleChartView(
             )
         }
 
-        // ЦВЕТА УРОВНЕЙ
+        // S1 / S2 / S3 — КРАСНЫЕ
 
-        // S1 И S2 — БОРДОВЫЕ
+        drawLevel(
+            support1,
+            "S1",
+            Color.rgb(125, 15, 30)
+        )
 
-        drawLevel(support1, "S1", Color.rgb(125, 15, 30))
-        drawLevel(support2, "S2", Color.rgb(125, 15, 30))
+        drawLevel(
+            support2,
+            "S2",
+            Color.rgb(125, 15, 30)
+        )
 
-        // R1 И R2 — ЗЕЛЁНЫЕ
+        drawLevel(
+            support3,
+            "S3",
+            Color.rgb(125, 15, 30)
+        )
 
-        drawLevel(resistance1, "R1", Color.rgb(0, 105, 40))
-        drawLevel(resistance2, "R2", Color.rgb(0, 105, 40))
+        // R1 / R2 / R3 — ЗЕЛЁНЫЕ
+
+        drawLevel(
+            resistance1,
+            "R1",
+            Color.rgb(0, 105, 40)
+        )
+
+        drawLevel(
+            resistance2,
+            "R2",
+            Color.rgb(0, 105, 40)
+        )
+
+        drawLevel(
+            resistance3,
+            "R3",
+            Color.rgb(0, 105, 40)
+        )
 
         // СВЕЧИ
 
         shown.forEachIndexed { index, candle ->
 
-            val x = left + (index + 0.5f) * plotWidth / shown.size
+            val x = left +
+                (index + 0.5f) * plotWidth / shown.size
 
             val isGreen = candle.close >= candle.open
 
@@ -1401,14 +1495,20 @@ private class CandleChartView(
 
         // ВРЕМЕННЫЕ МЕТКИ
 
-        val formatter = SimpleDateFormat("HH:mm", Locale.US)
+        val formatter = SimpleDateFormat(
+            "HH:mm",
+            Locale.US
+        )
 
         for (i in 0..3) {
+
             val index = (i * (shown.size - 1) / 3)
                 .coerceIn(0, shown.lastIndex)
 
             val candle = shown[index]
-            val x = left + (index + 0.5f) * plotWidth / shown.size
+
+            val x = left +
+                (index + 0.5f) * plotWidth / shown.size
 
             canvas.drawText(
                 formatter.format(Date(candle.time)),
