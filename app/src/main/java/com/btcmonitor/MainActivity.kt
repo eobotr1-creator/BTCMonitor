@@ -81,10 +81,8 @@ class MainActivity : Activity() {
 
     private val green = Color.rgb(0, 235, 90)
     private val red = Color.rgb(255, 35, 45)
-    private val orange = Color.rgb(255, 153, 0)
     private val black = Color.BLACK
     private val white = Color.WHITE
-    private val lavender = Color.rgb(181, 138, 255)
 
     private val client = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -103,15 +101,57 @@ class MainActivity : Activity() {
         val color: Int
     )
 
+    // ФИРМЕННЫЕ СИМВОЛЫ ВАЛЮТ
+
     private val coinOptions = listOf(
-        CoinOption("BTCUSDT", "BTC/USDT", "₿", Color.rgb(247, 147, 26)),
-        CoinOption("ETHUSDT", "ETH/USDT", "Ξ", Color.rgb(98, 126, 234)),
-        CoinOption("BNBUSDT", "BNB/USDT", "B", Color.rgb(243, 186, 47)),
-        CoinOption("SOLUSDT", "SOL/USDT", "◎", Color.rgb(153, 69, 255)),
-        CoinOption("XRPUSDT", "XRP/USDT", "X", Color.rgb(35, 130, 190)),
-        CoinOption("DOGEUSDT", "DOGE/USDT", "Ð", Color.rgb(194, 166, 65)),
-        CoinOption("ADAUSDT", "ADA/USDT", "₳", Color.rgb(0, 82, 255)),
-        CoinOption("LTCUSDT", "LTC/USDT", "Ł", Color.rgb(170, 170, 170))
+        CoinOption(
+            "BTCUSDT",
+            "BTC/USDT",
+            "₿",
+            Color.rgb(247, 147, 26)
+        ),
+        CoinOption(
+            "ETHUSDT",
+            "ETH/USDT",
+            "◇",
+            Color.rgb(98, 126, 234)
+        ),
+        CoinOption(
+            "BNBUSDT",
+            "BNB/USDT",
+            "◈",
+            Color.rgb(243, 186, 47)
+        ),
+        CoinOption(
+            "SOLUSDT",
+            "SOL/USDT",
+            "◎",
+            Color.rgb(153, 69, 255)
+        ),
+        CoinOption(
+            "XRPUSDT",
+            "XRP/USDT",
+            "X",
+            Color.rgb(35, 130, 190)
+        ),
+        CoinOption(
+            "DOGEUSDT",
+            "DOGE/USDT",
+            "Ð",
+            Color.rgb(194, 166, 65)
+        ),
+        CoinOption(
+            "ADAUSDT",
+            "ADA/USDT",
+            "₳",
+            Color.rgb(0, 82, 255)
+        ),
+        CoinOption(
+            "LTCUSDT",
+            "LTC/USDT",
+            "Ł",
+            Color.rgb(170, 170, 170)
+        )
     )
 
     private fun dp(value: Int): Int =
@@ -215,7 +255,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        // ЗНАЧОК МОНЕТЫ
+        // ФИРМЕННЫЙ ЗНАЧОК МОНЕТЫ
 
         coinIcon = TextView(this).apply {
             textSize = 42f
@@ -252,6 +292,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             isFocusable = true
+
             setOnClickListener {
                 showCurrencyPicker()
             }
@@ -259,15 +300,17 @@ class MainActivity : Activity() {
 
         selectedPairView = TextView(this).apply {
             textSize = 13f
-            setTextColor(Color.LTGRAY)
+            setTextColor(white)
             setSingleLine(true)
-            typeface = Typeface.DEFAULT
+            typeface = Typeface.DEFAULT_BOLD
         }
 
+        // БЕЛАЯ СТРЕЛКА ВЫБОРА ПАРЫ
+
         val pairArrow = TextView(this).apply {
-            text = "⌄"
-            textSize = 22f
-            setTextColor(lavender)
+            text = "▾"
+            textSize = 18f
+            setTextColor(white)
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(5), 0, dp(5), 0)
@@ -279,6 +322,8 @@ class MainActivity : Activity() {
         titleColumn.addView(titleView)
         titleColumn.addView(priceView)
         titleColumn.addView(pairRow)
+
+        // ШЕСТЕРЁНКА
 
         val gear = TextView(this).apply {
             text = "⚙"
@@ -488,11 +533,13 @@ class MainActivity : Activity() {
             )
         )
 
+        // НЕМНОГО БОЛЬШЕ ОТСТУПА ПЕРЕД ГРАФИКОМ
+
         root.addView(
             View(this),
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(10)
+                dp(18)
             )
         )
 
@@ -563,7 +610,7 @@ class MainActivity : Activity() {
         handler.postDelayed(supportRefreshTask, 60_000)
     }
 
-    // ОБНОВЛЕНИЕ ЗАГОЛОВКА И ЗНАЧКА
+    // ОБНОВЛЕНИЕ ЗАГОЛОВКА И ФИРМЕННОГО ЗНАЧКА
 
     private fun updateCurrencyHeader() {
         if (!::coinIcon.isInitialized) return
