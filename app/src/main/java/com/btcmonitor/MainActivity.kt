@@ -422,25 +422,35 @@ class MainActivity : Activity() {
             )
         )
 
-        // ГРАФИК ЗАНИМАЕТ МЕСТО ДО НИЖНЕЙ ТАБЛИЦЫ
+        // ГРАФИК УМЕНЬШЕН ПО ВЫСОТЕ НА 20%
 
         root.addView(
             chartView,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
-                1f
+                0.8f
             )
         )
 
         // ТАБЛИЦА СРАЗУ ПОД ГРАФИКОМ
-        // БЕЗ ОТРИЦАТЕЛЬНОГО ОТСТУПА
 
         root.addView(
             levelsPanel,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(78)
+            )
+        )
+
+        // ОСТАВШЕЕСЯ ПРОСТРАНСТВО ВНИЗУ
+
+        root.addView(
+            View(this),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                0.2f
             )
         )
 
@@ -957,10 +967,10 @@ private class CandleChartView(
         style = Paint.Style.STROKE
     }
 
-    // ФИОЛЕТОВАЯ РАМКА, ТОЛЩИНА 2 DP
+    // ОРАНЖЕВАЯ РАМКА КАК ЗНАЧОК BITCOIN
 
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(160, 70, 255)
+        color = Color.rgb(255, 153, 0)
         strokeWidth = dp(2.0f)
         style = Paint.Style.STROKE
     }
@@ -1019,7 +1029,7 @@ private class CandleChartView(
         style = Paint.Style.FILL
     }
 
-    // ШРИФТЫ ЦЕННИКОВ НЕ МЕНЯЕМ
+    // РАЗМЕРЫ ШРИФТОВ НЕ ИЗМЕНЕНЫ
 
     private val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -1132,8 +1142,7 @@ private class CandleChartView(
         val top = dp(8f)
         val right = width - dp(78f)
 
-        // ГРАФИК ИСПОЛЬЗУЕТ ВЫСОТУ ЭФФЕКТИВНЕЕ
-        // ВРЕМЕННЫЕ МЕТКИ ОСТАЮТСЯ ПОД ОБЛАСТЬЮ ГРАФИКА
+        // ОБЛАСТЬ ГРАФИКА
 
         val bottom = height - dp(35f)
 
@@ -1209,7 +1218,7 @@ private class CandleChartView(
             )
         }
 
-        // ВСЕ ЧЕТЫРЕ СТОРОНЫ РАМКИ ФИОЛЕТОВЫЕ
+        // ВСЕ ЧЕТЫРЕ СТОРОНЫ РАМКИ ОРАНЖЕВЫЕ
 
         canvas.drawLine(left, top, right, top, borderPaint)
         canvas.drawLine(left, top, left, bottom, borderPaint)
@@ -1280,10 +1289,11 @@ private class CandleChartView(
                 linePaint
             )
 
-            // ЛЕВЫЕ МЕТКИ ЕЩЁ НЕМНОГО УМЕНЬШЕНЫ
+            // ЛЕВЫЕ ПРЯМОУГОЛЬНИКИ НЕМНОГО УМЕНЬШЕНЫ
+            // ШРИФТ НЕ ИЗМЕНЁН
 
-            val labelWidth = dp(34f)
-            val labelHeight = dp(21f)
+            val labelWidth = dp(31f)
+            val labelHeight = dp(19f)
 
             tagPaint.color = color
 
@@ -1301,8 +1311,6 @@ private class CandleChartView(
                 tagPaint
             )
 
-            // РАЗМЕР ШРИФТА НЕ ИЗМЕНЁН
-
             canvas.drawText(
                 name,
                 labelRect.centerX(),
@@ -1310,7 +1318,8 @@ private class CandleChartView(
                 tagTextPaint
             )
 
-            // ПРАВЫЕ ЦЕННИКИ ЕЩЁ НЕМНОГО УМЕНЬШЕНЫ
+            // ПРАВЫЕ ЦЕННИКИ НЕМНОГО УМЕНЬШЕНЫ
+            // ШРИФТ НЕ ИЗМЕНЁН
 
             val priceText = String.format(
                 Locale.US,
@@ -1318,8 +1327,8 @@ private class CandleChartView(
                 value
             )
 
-            val tagWidth = dp(78f)
-            val tagHeight = dp(21f)
+            val tagWidth = dp(72f)
+            val tagHeight = dp(19f)
 
             val priceRect = RectF(
                 right + dp(3f),
@@ -1335,8 +1344,6 @@ private class CandleChartView(
                 tagPaint
             )
 
-            // ШРИФТ ЦЕНЫ НЕ ИЗМЕНЁН
-
             canvas.drawText(
                 priceText,
                 priceRect.centerX(),
@@ -1347,10 +1354,15 @@ private class CandleChartView(
 
         // ЦВЕТА УРОВНЕЙ
 
-        drawLevel(support1, "S1", Color.rgb(0, 105, 40))
+        // S1 И S2 — БОРДОВЫЕ
+
+        drawLevel(support1, "S1", Color.rgb(125, 15, 30))
         drawLevel(support2, "S2", Color.rgb(125, 15, 30))
+
+        // R1 И R2 — ЗЕЛЁНЫЕ
+
         drawLevel(resistance1, "R1", Color.rgb(0, 105, 40))
-        drawLevel(resistance2, "R2", Color.rgb(125, 15, 30))
+        drawLevel(resistance2, "R2", Color.rgb(0, 105, 40))
 
         // СВЕЧИ
 
