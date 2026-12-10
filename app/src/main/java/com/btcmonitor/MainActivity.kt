@@ -1,7 +1,7 @@
-
 package com.btcmonitor
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.AlarmManager
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -47,6 +48,10 @@ class MainActivity : Activity() {
     private lateinit var settingsPanel: LinearLayout
     private lateinit var chartView: CandleChartView
 
+    private lateinit var coinIcon: TextView
+    private lateinit var titleView: TextView
+    private lateinit var selectedPairView: TextView
+
     private lateinit var s1View: TextView
     private lateinit var s2View: TextView
     private lateinit var s3View: TextView
@@ -62,8 +67,12 @@ class MainActivity : Activity() {
     @Volatile
     private var currentPercent = 0.0
 
+    @Volatile
+    private var selectedSymbol = "BTCUSDT"
+
     private var socket: WebSocket? = null
     private var destroyed = false
+    private var connectionGeneration = 0
 
     private val candles = mutableListOf<Candle>()
 
@@ -83,6 +92,24 @@ class MainActivity : Activity() {
         getSharedPreferences("btc_settings", MODE_PRIVATE)
     }
 
+    private data class CoinOption(
+        val symbol: String,
+        val title: String,
+        val logo: String,
+        val color: Int
+    )
+
+    private val coinOptions = listOf(
+        CoinOption("BTCUSDT", "BTC/USDT", "₿", Color.rgb(247, 147, 26)),
+        CoinOption("ETHUSDT", "ETH/USDT", "Ξ", Color.rgb(98, 126, 234)),
+        CoinOption("BNBUSDT", "BNB/USDT", "B", Color.rgb(243, 186, 47)),
+        CoinOption("SOLUSDT", "SOL/USDT", "◎", Color.rgb(153, 69, 255)),
+        CoinOption("XRPUSDT", "XRP/USDT", "X", Color.rgb(35, 130, 190)),
+        CoinOption("DOGEUSDT", "DOGE/USDT", "Ð", Color.rgb(194, 166, 65)),
+        CoinOption("ADAUSDT", "ADA/USDT", "₳", Color.rgb(0, 82, 255)),
+        CoinOption("LTCUSDT", "LTC/USDT", "Ł", Color.rgb(170, 170, 170))
+    )
+
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
@@ -90,6 +117,12 @@ class MainActivity : Activity() {
         return value?.let {
             String.format(Locale.US, "%,.2f", it)
         } ?: "—"
+    }
+
+    private fun currentCoin(): CoinOption {
+        return coinOptions.firstOrNull {
+            it.symbol == selectedSymbol
+        } ?: coinOptions[0]
     }
 
     private fun makeText(
@@ -138,6 +171,15 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        selectedSymbol = preferences.getString(
+            "selected_symbol",
+            "BTCUSDT"
+        ) ?: "BTCUSDT"
+
+        if (coinOptions.none { it.symbol == selectedSymbol }) {
+            selectedSymbol = "BTCUSDT"
+        }
+
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = black
         window.navigationBarColor = black
@@ -169,21 +211,13 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        // ЗНАЧОК BITCOIN УМЕНЬШЕН НА 15%
+        // ДИНАМИЧЕСКИЙ ЗНАЧОК ВЫБРАННОЙ МОНЕТЫ
 
-        val bitcoinIcon = TextView(this).apply {
-            text = "₿"
-            textSize = 50f
+        coinIcon = TextView(this).apply {
+            textSize = 42f
             setTextColor(white)
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
-
-            setBackground(
-                android.graphics.drawable.GradientDrawable().apply {
-                    shape = android.graphics.drawable.GradientDrawable.OVAL
-                    setColor(orange)
-                }
-            )
         }
 
         val titleColumn = LinearLayout(this).apply {
@@ -192,23 +226,51 @@ class MainActivity : Activity() {
             setPadding(dp(12), 0, 0, 0)
         }
 
-        val title = TextView(this).apply {
-            text = "BTC/USDT"
-            textSize = 25f
+        titleView = TextView(this).apply {
+            textSize = 24f
             setTextColor(white)
             typeface = Typeface.DEFAULT_BOLD
+            setSingleLine(true)
         }
 
         priceView = TextView(this).apply {
             text = "Загрузка..."
-            textSize = 32f
+            textSize = 30f
             setTextColor(green)
             typeface = Typeface.DEFAULT_BOLD
             setSingleLine(true)
         }
 
-        titleColumn.addView(title)
+        // СТРОКА ВЫБОРА ПАРЫ
+
+        val pairRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        selectedPairView = TextView(this).apply {
+            textSize = 10.5f
+            setTextColor(Color.LTGRAY)
+            text = "Выбранная пара"
+        }
+
+        val changePairButton = TextView(this).apply {
+            text = "  Сменить"
+            textSize = 11f
+            setTextColor(orange)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(4), 0, dp(4), 0)
+            setOnClickListener {
+                showCurrencyPicker()
+            }
+        }
+
+        pairRow.addView(selectedPairView)
+        pairRow.addView(changePairButton)
+
+        titleColumn.addView(titleView)
         titleColumn.addView(priceView)
+        titleColumn.addView(pairRow)
 
         val gear = TextView(this).apply {
             text = "⚙"
@@ -226,7 +288,7 @@ class MainActivity : Activity() {
         }
 
         header.addView(
-            bitcoinIcon,
+            coinIcon,
             LinearLayout.LayoutParams(dp(66), dp(66))
         )
 
@@ -239,6 +301,8 @@ class MainActivity : Activity() {
             gear,
             LinearLayout.LayoutParams(dp(42), dp(78))
         )
+
+        updateCurrencyHeader()
 
         // НАСТРОЙКИ УВЕДОМЛЕНИЙ
 
@@ -351,13 +415,9 @@ class MainActivity : Activity() {
             }
         }
 
-        // S1 / S2 / S3 — КРАСНЫЕ
-
         s1View = levelRow("S1", red)
         s2View = levelRow("S2", red)
         s3View = levelRow("S3", red)
-
-        // R1 / R2 / R3 — ЗЕЛЁНЫЕ
 
         r1View = levelRow("R1", green)
         r2View = levelRow("R2", green)
@@ -420,8 +480,6 @@ class MainActivity : Activity() {
             )
         )
 
-        // ГРАФИК НЕ СЖИМАЕМ
-
         root.addView(
             chartView,
             LinearLayout.LayoutParams(
@@ -430,8 +488,6 @@ class MainActivity : Activity() {
                 0.8f
             )
         )
-
-        // ТАБЛИЦА СРАЗУ ПОД ГРАФИКОМ
 
         root.addView(
             levelsPanel,
@@ -489,6 +545,94 @@ class MainActivity : Activity() {
         handler.postDelayed(chartRefreshTask, 60_000)
         handler.postDelayed(liveCandleTask, 2_000)
         handler.postDelayed(supportRefreshTask, 60_000)
+    }
+
+    // ОБНОВЛЕНИЕ ЗАГОЛОВКА И ЗНАЧКА
+
+    private fun updateCurrencyHeader() {
+        if (!::coinIcon.isInitialized) return
+
+        val coin = currentCoin()
+
+        titleView.text = coin.title
+        selectedPairView.text = "Выбранная пара: ${coin.title}"
+
+        coinIcon.text = coin.logo
+        coinIcon.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(coin.color)
+        }
+    }
+
+    // ОКНО ВЫБОРА ПАРЫ
+
+    private fun showCurrencyPicker() {
+        val names = coinOptions.map { it.title }.toTypedArray()
+
+        val selectedIndex = coinOptions.indexOfFirst {
+            it.symbol == selectedSymbol
+        }.coerceAtLeast(0)
+
+        AlertDialog.Builder(this)
+            .setTitle("Выберите криптовалютную пару")
+            .setSingleChoiceItems(names, selectedIndex) { dialog, which ->
+                val newSymbol = coinOptions[which].symbol
+                dialog.dismiss()
+
+                if (newSymbol != selectedSymbol) {
+                    changeCurrency(newSymbol)
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    // ПОЛНОЕ ПЕРЕКЛЮЧЕНИЕ НА НОВУЮ ПАРУ
+
+    private fun changeCurrency(newSymbol: String) {
+        if (coinOptions.none { it.symbol == newSymbol }) return
+
+        selectedSymbol = newSymbol
+
+        preferences.edit()
+            .putString("selected_symbol", newSymbol)
+            .apply()
+
+        // Отключаем старое соединение и блокируем его запоздавшие сообщения.
+        connectionGeneration++
+        socket?.cancel()
+        socket = null
+        handler.removeCallbacks(reconnectTask)
+
+        // Удаляем старые рыночные данные.
+        currentPrice = 0.0
+        currentPercent = 0.0
+        candles.clear()
+
+        // Обновляем верхнюю часть.
+        updateCurrencyHeader()
+        priceView.text = "Загрузка..."
+        priceView.setTextColor(white)
+
+        // Очищаем график и все шесть уровней.
+        chartView.setCandles(emptyList())
+        chartView.setLevels(
+            null, null, null,
+            null, null, null
+        )
+
+        setLevelText(s1View, "S1", null, red)
+        setLevelText(s2View, "S2", null, red)
+        setLevelText(s3View, "S3", null, red)
+        setLevelText(r1View, "R1", null, green)
+        setLevelText(r2View, "R2", null, green)
+        setLevelText(r3View, "R3", null, green)
+
+        // Запрашиваем данные уже для новой пары.
+        fetchLatestPrice()
+        fetchCandles()
+        fetchSupportResistance()
+        connectToBinance()
     }
 
     private val chartRefreshTask = object : Runnable {
@@ -556,12 +700,14 @@ class MainActivity : Activity() {
         }
     }
 
-    // ТЕКУЩАЯ ЦЕНА
+    // ТЕКУЩАЯ ЦЕНА ВЫБРАННОЙ ПАРЫ
 
     private fun fetchLatestPrice() {
+        val symbol = selectedSymbol
+
         val request = Request.Builder()
             .url(
-                "https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT"
+                "https://api.binance.com/api/v3/ticker/24hr?symbol=$symbol"
             )
             .build()
 
@@ -574,11 +720,15 @@ class MainActivity : Activity() {
 
                     try {
                         val data = JSONObject(it.body?.string() ?: return)
-                        currentPrice = data.getDouble("lastPrice")
-                        currentPercent = data.getDouble("priceChangePercent")
+                        val price = data.getDouble("lastPrice")
+                        val percent = data.getDouble("priceChangePercent")
 
                         handler.post {
-                            if (!destroyed) updatePriceViews()
+                            if (!destroyed && selectedSymbol == symbol) {
+                                currentPrice = price
+                                currentPercent = percent
+                                updatePriceViews()
+                            }
                         }
                     } catch (_: Exception) {
                     }
@@ -590,10 +740,12 @@ class MainActivity : Activity() {
     // СВЕЧИ ГРАФИКА 15 МИНУТ
 
     private fun fetchCandles() {
+        val symbol = selectedSymbol
+
         val request = Request.Builder()
             .url(
                 "https://api.binance.com/api/v3/klines" +
-                    "?symbol=BTCUSDT&interval=15m&limit=100"
+                    "?symbol=$symbol&interval=15m&limit=100"
             )
             .build()
 
@@ -624,7 +776,11 @@ class MainActivity : Activity() {
                         }
 
                         handler.post {
-                            if (!destroyed && loaded.isNotEmpty()) {
+                            if (
+                                !destroyed &&
+                                selectedSymbol == symbol &&
+                                loaded.isNotEmpty()
+                            ) {
                                 candles.clear()
                                 candles.addAll(loaded)
                                 chartView.setCandles(candles.toList())
@@ -683,13 +839,12 @@ class MainActivity : Activity() {
     // УРОВНИ BINANCE ЗА ПОСЛЕДНИЕ 24 ЧАСА
 
     private fun fetchSupportResistance() {
-
-        // 288 свечей по 5 минут = 24 часа
+        val symbol = selectedSymbol
 
         val request = Request.Builder()
             .url(
                 "https://api.binance.com/api/v3/klines" +
-                    "?symbol=BTCUSDT&interval=5m&limit=288"
+                    "?symbol=$symbol&interval=5m&limit=288"
             )
             .build()
 
@@ -730,7 +885,7 @@ class MainActivity : Activity() {
                         val levels = calculateLevels(data)
 
                         handler.post {
-                            if (!destroyed) {
+                            if (!destroyed && selectedSymbol == symbol) {
                                 showSupportResistance(levels)
                             }
                         }
@@ -745,7 +900,6 @@ class MainActivity : Activity() {
     // РАСЧЁТ ШЕСТИ УРОВНЕЙ
 
     private fun calculateLevels(data: List<Candle>): PriceLevels {
-
         if (data.size < 10) return PriceLevels()
 
         val price = currentPrice.takeIf { it > 0.0 }
@@ -754,10 +908,7 @@ class MainActivity : Activity() {
         val lows = mutableListOf<Double>()
         val highs = mutableListOf<Double>()
 
-        // Поиск локальных минимумов и максимумов
-
         for (i in 2 until data.size - 2) {
-
             val candle = data[i]
 
             if (
@@ -779,14 +930,11 @@ class MainActivity : Activity() {
             }
         }
 
-        // Первые два уровня — ближайшие значимые зоны
-
         fun nearest(
             values: List<Double>,
             below: Boolean,
             excluded: Double
         ): List<Double> {
-
             val sorted = values
                 .filter {
                     if (below) it < price else it > price
@@ -801,7 +949,6 @@ class MainActivity : Activity() {
             val result = mutableListOf<Double>()
 
             for (value in sorted) {
-
                 if (
                     result.none {
                         abs(it - value) / value < 0.0015
@@ -816,12 +963,7 @@ class MainActivity : Activity() {
             return result
         }
 
-        // S3 — самая глубокая поддержка за 24 часа
-
         val deepestSupport = data.minOf { it.low }
-
-        // R3 — самое высокое сопротивление за 24 часа
-
         val highestResistance = data.maxOf { it.high }
 
         val supports = nearest(
@@ -849,7 +991,6 @@ class MainActivity : Activity() {
     // ОБНОВЛЕНИЕ НИЖНЕЙ ТАБЛИЦЫ
 
     private fun showSupportResistance(levels: PriceLevels) {
-
         if (destroyed || !::s1View.isInitialized) return
 
         setLevelText(s1View, "S1", levels.s1, red)
@@ -870,15 +1011,18 @@ class MainActivity : Activity() {
         )
     }
 
-    // WEBSOCKET BINANCE
+    // WEBSOCKET BINANCE ДЛЯ ВЫБРАННОЙ ПАРЫ
 
     private fun connectToBinance() {
         if (destroyed) return
 
         socket?.cancel()
 
+        val symbol = selectedSymbol.lowercase(Locale.US)
+        val generation = ++connectionGeneration
+
         val request = Request.Builder()
-            .url("wss://stream.binance.com:9443/ws/btcusdt@ticker")
+            .url("wss://stream.binance.com:9443/ws/${symbol}@ticker")
             .build()
 
         socket = client.newWebSocket(
@@ -895,13 +1039,24 @@ class MainActivity : Activity() {
                     webSocket: WebSocket,
                     text: String
                 ) {
+                    if (generation != connectionGeneration) return
+
                     try {
                         val data = JSONObject(text)
-                        currentPrice = data.getDouble("c")
-                        currentPercent = data.getDouble("P")
+                        val price = data.getDouble("c")
+                        val percent = data.getDouble("P")
 
                         handler.post {
-                            if (!destroyed) {
+                            if (
+                                !destroyed &&
+                                generation == connectionGeneration &&
+                                selectedSymbol.equals(
+                                    symbol,
+                                    ignoreCase = true
+                                )
+                            ) {
+                                currentPrice = price
+                                currentPercent = percent
                                 updatePriceViews()
                                 updateLiveCandle()
                             }
@@ -915,7 +1070,9 @@ class MainActivity : Activity() {
                     t: Throwable,
                     response: Response?
                 ) {
-                    scheduleReconnect()
+                    if (generation == connectionGeneration) {
+                        scheduleReconnect()
+                    }
                 }
 
                 override fun onClosed(
@@ -923,7 +1080,9 @@ class MainActivity : Activity() {
                     code: Int,
                     reason: String
                 ) {
-                    scheduleReconnect()
+                    if (generation == connectionGeneration) {
+                        scheduleReconnect()
+                    }
                 }
             }
         )
@@ -956,6 +1115,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         destroyed = true
+        connectionGeneration++
 
         handler.removeCallbacks(reconnectTask)
         handler.removeCallbacks(chartRefreshTask)
@@ -1123,9 +1283,7 @@ private class CandleChartView(
     private val scaleDetector = ScaleGestureDetector(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-
                 visibleCount = (
                     visibleCount / detector.scaleFactor
                 ).toInt().coerceIn(15, 100)
@@ -1148,7 +1306,6 @@ private class CandleChartView(
                 distanceX: Float,
                 distanceY: Float
             ): Boolean {
-
                 val plotWidth = width - dp(88f)
                 val step = plotWidth / visibleCount.coerceAtLeast(1)
 
@@ -1168,7 +1325,6 @@ private class CandleChartView(
     )
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-
         parent?.requestDisallowInterceptTouchEvent(true)
 
         scaleDetector.onTouchEvent(event)
@@ -1250,7 +1406,6 @@ private class CandleChartView(
         // СЕТКА И ЦЕНЫ
 
         for (i in 0..4) {
-
             val gridY = top +
                 (priceBottom - top) * i / 4f
 
@@ -1300,7 +1455,6 @@ private class CandleChartView(
             ?.coerceAtLeast(0.000001) ?: 1.0
 
         shown.forEachIndexed { index, candle ->
-
             val x = left +
                 (index + 0.5f) * plotWidth / shown.size
 
@@ -1330,10 +1484,6 @@ private class CandleChartView(
             name: String,
             color: Int
         ) {
-
-            // Если уровень за пределами графика,
-            // он не сжимает масштаб и не рисуется.
-
             if (
                 value == null ||
                 value < chartMin ||
@@ -1355,8 +1505,6 @@ private class CandleChartView(
                 levelY,
                 linePaint
             )
-
-            // ЛЕВАЯ МЕТКА
 
             val labelWidth = dp(31f)
             val labelHeight = dp(19f)
@@ -1383,8 +1531,6 @@ private class CandleChartView(
                 labelRect.centerY() + dp(4f),
                 tagTextPaint
             )
-
-            // ПРАВАЯ ЦЕНА
 
             val priceText = String.format(
                 Locale.US,
@@ -1417,50 +1563,17 @@ private class CandleChartView(
             )
         }
 
-        // S1 / S2 / S3 — КРАСНЫЕ
+        drawLevel(support1, "S1", Color.rgb(125, 15, 30))
+        drawLevel(support2, "S2", Color.rgb(125, 15, 30))
+        drawLevel(support3, "S3", Color.rgb(125, 15, 30))
 
-        drawLevel(
-            support1,
-            "S1",
-            Color.rgb(125, 15, 30)
-        )
-
-        drawLevel(
-            support2,
-            "S2",
-            Color.rgb(125, 15, 30)
-        )
-
-        drawLevel(
-            support3,
-            "S3",
-            Color.rgb(125, 15, 30)
-        )
-
-        // R1 / R2 / R3 — ЗЕЛЁНЫЕ
-
-        drawLevel(
-            resistance1,
-            "R1",
-            Color.rgb(0, 105, 40)
-        )
-
-        drawLevel(
-            resistance2,
-            "R2",
-            Color.rgb(0, 105, 40)
-        )
-
-        drawLevel(
-            resistance3,
-            "R3",
-            Color.rgb(0, 105, 40)
-        )
+        drawLevel(resistance1, "R1", Color.rgb(0, 105, 40))
+        drawLevel(resistance2, "R2", Color.rgb(0, 105, 40))
+        drawLevel(resistance3, "R3", Color.rgb(0, 105, 40))
 
         // СВЕЧИ
 
         shown.forEachIndexed { index, candle ->
-
             val x = left +
                 (index + 0.5f) * plotWidth / shown.size
 
@@ -1501,7 +1614,6 @@ private class CandleChartView(
         )
 
         for (i in 0..3) {
-
             val index = (i * (shown.size - 1) / 3)
                 .coerceIn(0, shown.lastIndex)
 
