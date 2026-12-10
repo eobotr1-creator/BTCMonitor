@@ -328,7 +328,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(black)
-            setPadding(dp(3), dp(5), dp(3), dp(3))
+            setPadding(dp(3), dp(2), dp(3), dp(2))
         }
 
         val leftLevels = LinearLayout(this).apply {
@@ -348,7 +348,10 @@ class MainActivity : Activity() {
         ): TextView {
             return TextView(this).apply {
                 text = "$name   $initial"
-                textSize = 22f
+
+                // УМЕНЬШЕННЫЙ ШРИФТ НА 25%
+                textSize = 16.5f
+
                 setTextColor(color)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER_VERTICAL
@@ -366,7 +369,7 @@ class MainActivity : Activity() {
             s1View,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(43)
+                dp(36)
             )
         )
 
@@ -374,7 +377,7 @@ class MainActivity : Activity() {
             s2View,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(43)
+                dp(36)
             )
         )
 
@@ -382,7 +385,7 @@ class MainActivity : Activity() {
             r1View,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(43)
+                dp(36)
             )
         )
 
@@ -390,7 +393,7 @@ class MainActivity : Activity() {
             r2View,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(43)
+                dp(36)
             )
         )
 
@@ -400,17 +403,17 @@ class MainActivity : Activity() {
 
         levelsPanel.addView(
             leftLevels,
-            LinearLayout.LayoutParams(0, dp(90), 1f)
+            LinearLayout.LayoutParams(0, dp(74), 1f)
         )
 
         levelsPanel.addView(
             separator,
-            LinearLayout.LayoutParams(dp(1), dp(85))
+            LinearLayout.LayoutParams(dp(1), dp(72))
         )
 
         levelsPanel.addView(
             rightLevels,
-            LinearLayout.LayoutParams(0, dp(90), 1f)
+            LinearLayout.LayoutParams(0, dp(74), 1f)
         )
 
         root.addView(
@@ -438,12 +441,16 @@ class MainActivity : Activity() {
             )
         )
 
+        // ПОДНИМАЕМ НИЖНЮЮ ТАБЛИЦУ К ГРАФИКУ
+
         root.addView(
             levelsPanel,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(96)
-            )
+                dp(78)
+            ).apply {
+                topMargin = -dp(55)
+            }
         )
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -959,9 +966,11 @@ private class CandleChartView(
         style = Paint.Style.STROKE
     }
 
+    // ФИОЛЕТОВАЯ РАМКА ГРАФИКА, НЕМНОГО ТОЛЩЕ
+
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(190, 190, 200)
-        strokeWidth = dp(1.4f)
+        color = Color.rgb(160, 70, 255)
+        strokeWidth = dp(2.0f)
         style = Paint.Style.STROKE
     }
 
@@ -1019,7 +1028,7 @@ private class CandleChartView(
         style = Paint.Style.FILL
     }
 
-    // УВЕЛИЧЕННЫЙ ШРИФТ МЕТОК И ЦЕННИКОВ
+    // ШРИФТЫ МЕТОК И ЦЕННИКОВ НЕ МЕНЯЕМ
 
     private val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -1132,7 +1141,7 @@ private class CandleChartView(
         val top = dp(8f)
         val right = width - dp(78f)
 
-        // СЖАТИЕ ТОЛЬКО ОБЛАСТИ ГРАФИКА ПО ВЕРТИКАЛИ НА 30%
+        // СЖАТИЕ ОБЛАСТИ ГРАФИКА ПО ВЕРТИКАЛИ НА 30%
 
         val originalBottom = height - dp(35f)
         val bottom = top + (originalBottom - top) * 0.70f
@@ -1209,7 +1218,7 @@ private class CandleChartView(
             )
         }
 
-        // ГРАНИЦЫ ГРАФИКА
+        // ФИОЛЕТОВЫЕ ГРАНИЦЫ ГРАФИКА
 
         canvas.drawLine(left, top, left, bottom, borderPaint)
         canvas.drawLine(right, top, right, bottom, borderPaint)
@@ -1265,8 +1274,6 @@ private class CandleChartView(
 
             val levelY = y(value)
 
-            // ЛИНИИ СДЕЛАНЫ ТОЛЩЕ
-
             val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.color = color
                 strokeWidth = dp(2.2f)
@@ -1281,10 +1288,10 @@ private class CandleChartView(
                 linePaint
             )
 
-            // УВЕЛИЧЕННАЯ МЕТКА СЛЕВА
+            // УМЕНЬШЕННАЯ ЛЕВАЯ МЕТКА
 
-            val labelWidth = dp(43f)
-            val labelHeight = dp(28f)
+            val labelWidth = dp(39f)
+            val labelHeight = dp(25f)
 
             tagPaint.color = color
 
@@ -1309,7 +1316,7 @@ private class CandleChartView(
                 tagTextPaint
             )
 
-            // УВЕЛИЧЕННЫЙ ЦЕННИК СПРАВА
+            // УМЕНЬШЕННЫЙ ПРАВЫЙ ЦЕННИК
 
             val priceText = String.format(
                 Locale.US,
@@ -1317,8 +1324,8 @@ private class CandleChartView(
                 value
             )
 
-            val tagWidth = dp(94f)
-            val tagHeight = dp(28f)
+            val tagWidth = dp(88f)
+            val tagHeight = dp(25f)
 
             val priceRect = RectF(
                 right + dp(3f),
@@ -1385,7 +1392,7 @@ private class CandleChartView(
             )
         }
 
-        // ВРЕМЕННЫЕ МЕТКИ ПОД СЖАТЫМ ГРАФИКОМ
+        // ВРЕМЕННЫЕ МЕТКИ
 
         val formatter = SimpleDateFormat("HH:mm", Locale.US)
 
