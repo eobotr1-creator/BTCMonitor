@@ -66,9 +66,7 @@ class MainActivity : Activity() {
     private val candles = mutableListOf<Candle>()
 
     private val green = Color.rgb(0, 235, 90)
-    private val darkGreen = Color.rgb(0, 105, 40)
     private val red = Color.rgb(255, 35, 45)
-    private val darkRed = Color.rgb(125, 15, 30)
     private val orange = Color.rgb(255, 153, 0)
     private val black = Color.BLACK
     private val white = Color.WHITE
@@ -116,7 +114,6 @@ class MainActivity : Activity() {
         val label = "$name   "
         val price = formatPrice(value)
         val fullText = label + price
-
         val styled = SpannableString(fullText)
 
         styled.setSpan(
@@ -314,15 +311,9 @@ class MainActivity : Activity() {
 
         // ГРАФИК
 
-        chartView = CandleChartView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-        }
+        chartView = CandleChartView(this)
 
-        // НИЖНИЕ УРОВНИ
+        // НИЖНЯЯ ТАБЛИЦА УРОВНЕЙ
 
         val levelsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -348,10 +339,7 @@ class MainActivity : Activity() {
         ): TextView {
             return TextView(this).apply {
                 text = "$name   $initial"
-
-                // УМЕНЬШЕННЫЙ ШРИФТ НА 25%
                 textSize = 16.5f
-
                 setTextColor(color)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER_VERTICAL
@@ -416,6 +404,8 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, dp(74), 1f)
         )
 
+        // РАСПОЛОЖЕНИЕ ЭЛЕМЕНТОВ
+
         root.addView(
             header,
             LinearLayout.LayoutParams(
@@ -432,6 +422,8 @@ class MainActivity : Activity() {
             )
         )
 
+        // ГРАФИК ЗАНИМАЕТ МЕСТО ДО НИЖНЕЙ ТАБЛИЦЫ
+
         root.addView(
             chartView,
             LinearLayout.LayoutParams(
@@ -441,16 +433,15 @@ class MainActivity : Activity() {
             )
         )
 
-        // ПОДНИМАЕМ НИЖНЮЮ ТАБЛИЦУ К ГРАФИКУ
+        // ТАБЛИЦА СРАЗУ ПОД ГРАФИКОМ
+        // БЕЗ ОТРИЦАТЕЛЬНОГО ОТСТУПА
 
         root.addView(
             levelsPanel,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(78)
-            ).apply {
-                topMargin = -dp(55)
-            }
+            )
         )
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -966,7 +957,7 @@ private class CandleChartView(
         style = Paint.Style.STROKE
     }
 
-    // ФИОЛЕТОВАЯ РАМКА ГРАФИКА, НЕМНОГО ТОЛЩЕ
+    // ФИОЛЕТОВАЯ РАМКА, ТОЛЩИНА 2 DP
 
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(160, 70, 255)
@@ -1028,7 +1019,7 @@ private class CandleChartView(
         style = Paint.Style.FILL
     }
 
-    // ШРИФТЫ МЕТОК И ЦЕННИКОВ НЕ МЕНЯЕМ
+    // ШРИФТЫ ЦЕННИКОВ НЕ МЕНЯЕМ
 
     private val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -1141,10 +1132,10 @@ private class CandleChartView(
         val top = dp(8f)
         val right = width - dp(78f)
 
-        // СЖАТИЕ ОБЛАСТИ ГРАФИКА ПО ВЕРТИКАЛИ НА 30%
+        // ГРАФИК ИСПОЛЬЗУЕТ ВЫСОТУ ЭФФЕКТИВНЕЕ
+        // ВРЕМЕННЫЕ МЕТКИ ОСТАЮТСЯ ПОД ОБЛАСТЬЮ ГРАФИКА
 
-        val originalBottom = height - dp(35f)
-        val bottom = top + (originalBottom - top) * 0.70f
+        val bottom = height - dp(35f)
 
         if (right <= left || bottom <= top) return
 
@@ -1218,8 +1209,9 @@ private class CandleChartView(
             )
         }
 
-        // ФИОЛЕТОВЫЕ ГРАНИЦЫ ГРАФИКА
+        // ВСЕ ЧЕТЫРЕ СТОРОНЫ РАМКИ ФИОЛЕТОВЫЕ
 
+        canvas.drawLine(left, top, right, top, borderPaint)
         canvas.drawLine(left, top, left, bottom, borderPaint)
         canvas.drawLine(right, top, right, bottom, borderPaint)
         canvas.drawLine(left, bottom, right, bottom, borderPaint)
@@ -1288,10 +1280,10 @@ private class CandleChartView(
                 linePaint
             )
 
-            // УМЕНЬШЕННАЯ ЛЕВАЯ МЕТКА
+            // ЛЕВЫЕ МЕТКИ ЕЩЁ НЕМНОГО УМЕНЬШЕНЫ
 
-            val labelWidth = dp(39f)
-            val labelHeight = dp(25f)
+            val labelWidth = dp(34f)
+            val labelHeight = dp(21f)
 
             tagPaint.color = color
 
@@ -1309,6 +1301,8 @@ private class CandleChartView(
                 tagPaint
             )
 
+            // РАЗМЕР ШРИФТА НЕ ИЗМЕНЁН
+
             canvas.drawText(
                 name,
                 labelRect.centerX(),
@@ -1316,7 +1310,7 @@ private class CandleChartView(
                 tagTextPaint
             )
 
-            // УМЕНЬШЕННЫЙ ПРАВЫЙ ЦЕННИК
+            // ПРАВЫЕ ЦЕННИКИ ЕЩЁ НЕМНОГО УМЕНЬШЕНЫ
 
             val priceText = String.format(
                 Locale.US,
@@ -1324,8 +1318,8 @@ private class CandleChartView(
                 value
             )
 
-            val tagWidth = dp(88f)
-            val tagHeight = dp(25f)
+            val tagWidth = dp(78f)
+            val tagHeight = dp(21f)
 
             val priceRect = RectF(
                 right + dp(3f),
@@ -1341,6 +1335,8 @@ private class CandleChartView(
                 tagPaint
             )
 
+            // ШРИФТ ЦЕНЫ НЕ ИЗМЕНЁН
+
             canvas.drawText(
                 priceText,
                 priceRect.centerX(),
@@ -1349,8 +1345,7 @@ private class CandleChartView(
             )
         }
 
-        // S1 И R1 — ТЁМНО-ЗЕЛЁНЫЕ
-        // S2 И R2 — ТЁМНО-БОРДОВЫЕ
+        // ЦВЕТА УРОВНЕЙ
 
         drawLevel(support1, "S1", Color.rgb(0, 105, 40))
         drawLevel(support2, "S2", Color.rgb(125, 15, 30))
