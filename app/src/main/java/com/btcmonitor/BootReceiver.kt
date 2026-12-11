@@ -17,28 +17,49 @@ class BootReceiver : BroadcastReceiver() {
             Context.MODE_PRIVATE
         )
 
+        // Восстанавливаем периодические уведомления.
         listOf(5, 15, 30, 60).forEach { minutes ->
             if (preferences.getBoolean("notify_$minutes", false)) {
                 AlarmScheduler.schedule(context, minutes)
             }
         }
 
-        // Восстанавливаем ценовое оповещение, если пользователь оставил его включённым.
+        // Восстанавливаем ценовое оповещение.
         if (preferences.getBoolean(PriceAlertService.PREF_ENABLED, false)) {
-            val target = preferences.getString(PriceAlertService.PREF_TARGET, "")?.toDoubleOrNull()
-            val symbol = preferences.getString(PriceAlertService.PREF_SYMBOL, "BTCUSDT") ?: "BTCUSDT"
 
-            if (target != null && target > 0.0 && symbol.matches(Regex("[A-Z0-9]{5,15}"))) {
+            val target = preferences.getString(
+                PriceAlertService.PREF_TARGET,
+                ""
+            )?.toDoubleOrNull()
+
+            val symbol = preferences.getString(
+                PriceAlertService.PREF_SYMBOL,
+                "BTCUSDT"
+            ) ?: "BTCUSDT"
+
+            if (
+                target != null &&
+                target > 0.0 &&
+                symbol.matches(Regex("[A-Z0-9]{5,15}"))
+            ) {
                 try {
-                    val serviceIntent = Intent(context, PriceAlertService::class.java)
+                    val serviceIntent = Intent(
+                        context,
+                        PriceAlertService::class.java
+                    )
+
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        ContextCompat.startForegroundService(context, serviceIntent)
+                        ContextCompat.startForegroundService(
+                            context,
+                            serviceIntent
+                        )
                     } else {
                         context.startService(serviceIntent)
                     }
+
                 } catch (_: Exception) {
-                    // Android может ограничивать запуск foreground-службы сразу после загрузки.
-                    // При следующем открытии BTC Monitor служба будет запущена повторно.
+                    // Запуск может быть ограничен Android.
+                    // Служба повторно запустится при открытии приложения.
                 }
             }
         }
