@@ -12,25 +12,55 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout BTCMonitor
         uses: actions/checkout@v4
 
-      - name: Setup JDK
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.13.0"
+
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: "8.9"
 
-      - name: Build APK
+      - name: Download original LiquidityMapperFast
+        run: |
+          git clone --depth 1 \
+            https://github.com/Karlheinzniebuhr/LiquidityMapperFast.git \
+            "$RUNNER_TEMP/LiquidityMapperFast"
+
+      - name: Build LiquidityMapperFast library
+        run: |
+          cd "$RUNNER_TEMP/LiquidityMapperFast"
+
+          npm install --no-audit --no-fund
+
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/assets"
+
+          if [ -f LICENSE ]; then
+            cp LICENSE "$GITHUB_WORKSPACE/app/src/main/assets/liquidity-mapper-LICENSE.txt"
+          elif [ -f LICENSE.md ]; then
+            cp LICENSE.md "$GITHUB_WORKSPACE/app/src/main/assets/liquidity-mapper-LICENSE.txt"
+          fi
+
+          BTCMONITOR_ASSETS_DIR="$GITHUB_WORKSPACE/app/src/main/assets" \
+            npx vite build \
+            --config "$GITHUB_WORKSPACE/liquidity-android.config.mjs"
+
+      - name: Build Android APK
         run: gradle assembleDebug --stacktrace
 
-      - name: Upload APK
+      - name: Upload BTCMonitor APK
         uses: actions/upload-artifact@v4
         with:
           name: BTCMonitor-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
