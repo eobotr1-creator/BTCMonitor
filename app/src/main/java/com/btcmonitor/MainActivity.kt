@@ -1,8 +1,6 @@
-
 package com.btcmonitor
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.AlarmManager
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,6 +10,9 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -26,13 +27,14 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.GestureDetector
 import android.view.View
-import android.widget.EditText
 import android.widget.ArrayAdapter
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -47,12 +49,12 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sin
 
 class MainActivity : Activity() {
 
     private lateinit var priceView: TextView
     private lateinit var settingsPanel: LinearLayout
+    private lateinit var actionPanel: LinearLayout
     private lateinit var chartView: CandleChartView
     private lateinit var coinIcon: TextView
     private lateinit var titleView: TextView
@@ -63,14 +65,21 @@ class MainActivity : Activity() {
     private lateinit var r1View: TextView
     private lateinit var r2View: TextView
     private lateinit var r3View: TextView
+
+    private var activePanel = ""
+    private var soundNameView: TextView? = null
+
     private val handler = Handler(Looper.getMainLooper())
 
     @Volatile private var currentPrice = 0.0
     @Volatile private var currentPercent = 0.0
     @Volatile private var selectedSymbol = "BTCUSDT"
+
     private var socket: WebSocket? = null
     private var destroyed = false
+
     @Volatile private var connectionGeneration = 0
+
     private val candles = mutableListOf<Candle>()
 
     private val green = Color.rgb(0, 235, 90)
@@ -115,48 +124,71 @@ class MainActivity : Activity() {
     private fun currentCoin(): CoinOption =
         coinOptions.firstOrNull { it.symbol == selectedSymbol } ?: coinOptions[0]
 
-    private fun makeText(text: String, size: Float, color: Int, bold: Boolean = false) =
-        TextView(this).apply {
-            this.text = text
-            textSize = size
-            setTextColor(color)
-            gravity = Gravity.CENTER
-            if (bold) typeface = Typeface.DEFAULT_BOLD
-        }
+    private fun makeText(
+        text: String,
+        size: Float,
+        color: Int,
+        bold: Boolean = false
+    ) = TextView(this).apply {
+        this.text = text
+        textSize = size
+        setTextColor(color)
+        gravity = Gravity.CENTER
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
 
-    private fun setLevelText(view: TextView, name: String, value: Double?, labelColor: Int) {
+    private fun setLevelText(
+        view: TextView,
+        name: String,
+        value: Double?,
+        labelColor: Int
+    ) {
         val label = "$name   "
         val fullText = label + formatPrice(value)
         val styled = SpannableString(fullText)
+
         styled.setSpan(
             ForegroundColorSpan(labelColor),
             0,
             label.length,
             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
         )
+
         styled.setSpan(
             ForegroundColorSpan(white),
             label.length,
             fullText.length,
             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
         )
+
         view.text = styled
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        selectedSymbol = preferences.getString("selected_symbol", "BTCUSDT") ?: "BTCUSDT"
-        if (coinOptions.none { it.symbol == selectedSymbol }) selectedSymbol = "BTCUSDT"
+        selectedSymbol = preferences.getString(
+            "selected_symbol",
+            "BTCUSDT"
+        ) ?: "BTCUSDT"
+
+        if (coinOptions.none { it.symbol == selectedSymbol }) {
+            selectedSymbol = "BTCUSDT"
+        }
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = black
         window.navigationBarColor = black
+
         if (Build.VERSION.SDK_INT >= 29) {
             window.isNavigationBarContrastEnforced = false
             window.isStatusBarContrastEnforced = false
         }
-        WindowCompat.getInsetsController(window, window.decorView).apply {
+
+        WindowCompat.getInsetsController(
+            window,
+            window.decorView
+        ).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
         }
@@ -206,7 +238,14 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             isFocusable = true
-            setOnClickListener { showCurrencyPicker() }
+            setOnClickListener {
+                if (activePanel == "pair") {
+                    closeActionPanel()
+                } else {
+                    settingsPanel.visibility = View.GONE
+                    showCurrencyPicker()
+                }
+            }
         }
 
         selectedPairView = TextView(this).apply {
@@ -224,13 +263,15 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(5), 0, dp(5), 0)
         }
+
         pairRow.addView(selectedPairView)
         pairRow.addView(pairArrow)
+
         titleColumn.addView(titleView)
         titleColumn.addView(priceView)
         titleColumn.addView(pairRow)
 
-        // Кнопки справа: шестерёнка и уменьшенный колокольчик.
+        // Кнопки справа: внешний вид сохранён.
         val rightButtons = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -241,9 +282,16 @@ class MainActivity : Activity() {
             textSize = 29f
             setTextColor(white)
             gravity = Gravity.CENTER
+
             setOnClickListener {
+                closeActionPanel()
+
                 settingsPanel.visibility =
-                    if (settingsPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                    if (settingsPanel.visibility == View.VISIBLE) {
+                        View.GONE
+                    } else {
+                        View.VISIBLE
+                    }
             }
         }
 
@@ -252,41 +300,88 @@ class MainActivity : Activity() {
             textSize = 23f
             setTextColor(Color.rgb(230, 180, 55))
             gravity = Gravity.CENTER
-            setOnClickListener { showPriceAlertDialog() }
+
+            setOnClickListener {
+                settingsPanel.visibility = View.GONE
+
+                if (activePanel == "alert") {
+                    closeActionPanel()
+                } else {
+                    showPriceAlertDialog()
+                }
+            }
         }
 
-        rightButtons.addView(gear, LinearLayout.LayoutParams(dp(42), dp(43)))
-        rightButtons.addView(bell, LinearLayout.LayoutParams(dp(42), dp(35)))
+        rightButtons.addView(
+            gear,
+            LinearLayout.LayoutParams(dp(42), dp(43))
+        )
 
-        header.addView(coinIcon, LinearLayout.LayoutParams(dp(66), dp(66)))
-        header.addView(titleColumn, LinearLayout.LayoutParams(0, dp(96), 1f))
-        header.addView(rightButtons, LinearLayout.LayoutParams(dp(42), dp(84)))
+        rightButtons.addView(
+            bell,
+            LinearLayout.LayoutParams(dp(42), dp(35))
+        )
+
+        header.addView(
+            coinIcon,
+            LinearLayout.LayoutParams(dp(66), dp(66))
+        )
+
+        header.addView(
+            titleColumn,
+            LinearLayout.LayoutParams(0, dp(96), 1f)
+        )
+
+        header.addView(
+            rightButtons,
+            LinearLayout.LayoutParams(dp(42), dp(84))
+        )
+
         updateCurrencyHeader()
 
+        // МЕНЮ ШЕСТЕРЁНКИ. ОСТАВЛЕНО БЕЗ ИЗМЕНЕНИЙ.
         settingsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(8), dp(12), dp(8))
             setBackgroundColor(Color.rgb(18, 18, 18))
             visibility = View.GONE
         }
-        settingsPanel.addView(makeText("НАСТРОЙКИ УВЕДОМЛЕНИЙ", 15f, white, true))
+
+        settingsPanel.addView(
+            makeText("НАСТРОЙКИ УВЕДОМЛЕНИЙ", 15f, white, true)
+        )
 
         listOf(5, 15, 30, 60).forEach { minutes ->
             val toggle = Switch(this).apply {
                 text = "Каждые $minutes минут"
                 textSize = 14f
                 setTextColor(white)
-                isChecked = preferences.getBoolean("notify_$minutes", false)
+
+                isChecked = preferences.getBoolean(
+                    "notify_$minutes",
+                    false
+                )
+
                 setOnCheckedChangeListener { _, checked ->
-                    preferences.edit().putBoolean("notify_$minutes", checked).apply()
+                    preferences.edit()
+                        .putBoolean("notify_$minutes", checked)
+                        .apply()
+
                     if (checked) {
-                        AlarmScheduler.schedule(this@MainActivity, minutes)
+                        AlarmScheduler.schedule(
+                            this@MainActivity,
+                            minutes
+                        )
                         requestExactAlarmAccessIfNeeded()
                     } else {
-                        AlarmScheduler.cancel(this@MainActivity, minutes)
+                        AlarmScheduler.cancel(
+                            this@MainActivity,
+                            minutes
+                        )
                     }
                 }
             }
+
             settingsPanel.addView(toggle)
         }
 
@@ -294,12 +389,29 @@ class MainActivity : Activity() {
             text = "Звук уведомлений"
             textSize = 14f
             setTextColor(white)
-            isChecked = preferences.getBoolean("sound_enabled", true)
+
+            isChecked = preferences.getBoolean(
+                "sound_enabled",
+                true
+            )
+
             setOnCheckedChangeListener { _, checked ->
-                preferences.edit().putBoolean("sound_enabled", checked).apply()
+                preferences.edit()
+                    .putBoolean("sound_enabled", checked)
+                    .apply()
             }
         }
+
         settingsPanel.addView(soundToggle)
+
+        // Дополнительная панель для колокольчика и валютной пары.
+        // Панель шестерёнки остаётся отдельной.
+        actionPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setBackgroundColor(Color.rgb(18, 18, 18))
+            visibility = View.GONE
+        }
 
         chartView = CandleChartView(this)
 
@@ -309,28 +421,32 @@ class MainActivity : Activity() {
             setBackgroundColor(black)
             setPadding(dp(3), dp(2), dp(3), dp(2))
         }
+
         val leftLevels = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
         }
+
         val rightLevels = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
         }
 
-        fun levelRow(name: String, color: Int) = TextView(this).apply {
-            text = "$name   —"
-            textSize = 15.5f
-            setTextColor(color)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER_VERTICAL
-            setSingleLine(true)
-            setPadding(dp(5), 0, dp(2), 0)
-        }
+        fun levelRow(name: String, color: Int) =
+            TextView(this).apply {
+                text = "$name   —"
+                textSize = 15.5f
+                setTextColor(color)
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER_VERTICAL
+                setSingleLine(true)
+                setPadding(dp(5), 0, dp(2), 0)
+            }
 
         s1View = levelRow("S1", red)
         s2View = levelRow("S2", red)
         s3View = levelRow("S3", red)
+
         r1View = levelRow("R1", green)
         r2View = levelRow("R2", green)
         r3View = levelRow("R3", green)
@@ -344,6 +460,7 @@ class MainActivity : Activity() {
                 )
             )
         }
+
         listOf(r1View, r2View, r3View).forEach {
             rightLevels.addView(
                 it,
@@ -357,9 +474,21 @@ class MainActivity : Activity() {
         val separator = View(this).apply {
             setBackgroundColor(Color.rgb(130, 130, 145))
         }
-        levelsPanel.addView(leftLevels, LinearLayout.LayoutParams(0, dp(96), 1f))
-        levelsPanel.addView(separator, LinearLayout.LayoutParams(dp(1), dp(92)))
-        levelsPanel.addView(rightLevels, LinearLayout.LayoutParams(0, dp(96), 1f))
+
+        levelsPanel.addView(
+            leftLevels,
+            LinearLayout.LayoutParams(0, dp(96), 1f)
+        )
+
+        levelsPanel.addView(
+            separator,
+            LinearLayout.LayoutParams(dp(1), dp(92))
+        )
+
+        levelsPanel.addView(
+            rightLevels,
+            LinearLayout.LayoutParams(0, dp(96), 1f)
+        )
 
         root.addView(
             header,
@@ -368,6 +497,7 @@ class MainActivity : Activity() {
                 dp(100)
             )
         )
+
         root.addView(
             settingsPanel,
             LinearLayout.LayoutParams(
@@ -375,6 +505,15 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         )
+
+        root.addView(
+            actionPanel,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
         root.addView(
             View(this),
             LinearLayout.LayoutParams(
@@ -382,6 +521,7 @@ class MainActivity : Activity() {
                 dp(18)
             )
         )
+
         root.addView(
             chartView,
             LinearLayout.LayoutParams(
@@ -390,6 +530,7 @@ class MainActivity : Activity() {
                 0.8f
             )
         )
+
         root.addView(
             levelsPanel,
             LinearLayout.LayoutParams(
@@ -397,6 +538,7 @@ class MainActivity : Activity() {
                 dp(100)
             )
         )
+
         root.addView(
             View(this),
             LinearLayout.LayoutParams(
@@ -407,14 +549,27 @@ class MainActivity : Activity() {
         )
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            view.setPadding(dp(9), bars.top + dp(5), dp(9), bars.bottom + dp(5))
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars()
+            )
+
+            view.setPadding(
+                dp(9),
+                bars.top + dp(5),
+                dp(9),
+                bars.bottom + dp(5)
+            )
+
             insets
         }
+
         setContentView(root)
 
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if (
+            Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(
                 arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
@@ -423,7 +578,13 @@ class MainActivity : Activity() {
         }
 
         scheduleEnabledNotifications()
-        if (preferences.getBoolean(PriceAlertService.PREF_ENABLED, false)) {
+
+        if (
+            preferences.getBoolean(
+                PriceAlertService.PREF_ENABLED,
+                false
+            )
+        ) {
             startPriceAlertService()
         }
 
@@ -431,9 +592,90 @@ class MainActivity : Activity() {
         fetchCandles()
         fetchSupportResistance()
         connectToBinance()
+
         handler.postDelayed(chartRefreshTask, 60_000)
         handler.postDelayed(liveCandleTask, 2_000)
         handler.postDelayed(supportRefreshTask, 60_000)
+    }
+
+    private fun closeActionPanel() {
+        if (::actionPanel.isInitialized) {
+            actionPanel.visibility = View.GONE
+            actionPanel.removeAllViews()
+        }
+
+        activePanel = ""
+        soundNameView = null
+    }
+
+    private fun prepareActionPanel(
+        panelName: String,
+        title: String
+    ) {
+        actionPanel.removeAllViews()
+        activePanel = panelName
+        actionPanel.visibility = View.VISIBLE
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val titleView = makeText(title, 15f, white, true).apply {
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val closeButton = TextView(this).apply {
+            text = "✕"
+            textSize = 21f
+            setTextColor(Color.rgb(190, 130, 255))
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(4), dp(4), dp(4))
+
+            setOnClickListener {
+                closeActionPanel()
+            }
+        }
+
+        header.addView(
+            titleView,
+            LinearLayout.LayoutParams(0, dp(42), 1f)
+        )
+
+        header.addView(
+            closeButton,
+            LinearLayout.LayoutParams(dp(42), dp(42))
+        )
+
+        actionPanel.addView(header)
+    }
+
+    private fun addPanelLabel(text: String) {
+        val label = TextView(this).apply {
+            this.text = text
+            textSize = 13f
+            setTextColor(Color.LTGRAY)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(7), 0, dp(3))
+        }
+
+        actionPanel.addView(label)
+    }
+
+    private fun makePanelButton(text: String): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = 14f
+            setTextColor(white)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(38, 38, 43))
+                cornerRadius = dp(7).toFloat()
+                setStroke(dp(1), Color.rgb(75, 75, 85))
+            }
+        }
     }
 
     private fun showPriceAlertDialog() {
@@ -446,42 +688,87 @@ class MainActivity : Activity() {
             .indexOfFirst { it.symbol == savedSymbol }
             .coerceAtLeast(0)
 
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(4))
-        }
+        prepareActionPanel(
+            "alert",
+            "ЦЕНОВОЕ ОПОВЕЩЕНИЕ"
+        )
 
-        val pairLabel = TextView(this).apply {
-            text = "Валютная пара"
-            setTextColor(Color.BLACK)
-            textSize = 14f
-        }
-        content.addView(pairLabel)
+        addPanelLabel("Валютная пара")
 
         val spinner = Spinner(this)
-        val adapter = ArrayAdapter(
+
+        val adapter = object : ArrayAdapter<String>(
             this,
             android.R.layout.simple_spinner_item,
             coinOptions.map { it.title }
+        ) {
+            override fun getView(
+                position: Int,
+                convertView: View?,
+                parent: android.view.ViewGroup
+            ): View {
+                return TextView(this@MainActivity).apply {
+                    text = getItem(position)
+                    textSize = 15f
+                    setTextColor(white)
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                }
+            }
+
+            override fun getDropDownView(
+                position: Int,
+                convertView: View?,
+                parent: android.view.ViewGroup
+            ): View {
+                return TextView(this@MainActivity).apply {
+                    text = getItem(position)
+                    textSize = 15f
+                    setTextColor(white)
+                    setBackgroundColor(Color.rgb(28, 28, 32))
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
+                }
+            }
+        }
+
+        adapter.setDropDownViewResource(
+            android.R.layout.simple_spinner_dropdown_item
         )
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+
         spinner.adapter = adapter
         spinner.setSelection(selectedIndex)
-        content.addView(spinner)
 
-        val targetLabel = TextView(this).apply {
-            text = "Целевая цена (USDT)"
-            setTextColor(Color.BLACK)
-            textSize = 14f
-            setPadding(0, dp(12), 0, dp(3))
-        }
-        content.addView(targetLabel)
+        actionPanel.addView(
+            spinner,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            )
+        )
+
+        addPanelLabel("Целевая цена (USDT)")
 
         val targetInput = EditText(this).apply {
             hint = "Например, 95000"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER or
+            setHintTextColor(Color.GRAY)
+            setTextColor(white)
+            textSize = 16f
+
+            inputType =
+                android.text.InputType.TYPE_CLASS_NUMBER or
                 android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+
             setSingleLine(true)
+
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(35, 35, 40))
+                cornerRadius = dp(7).toFloat()
+                setStroke(dp(1), Color.rgb(75, 75, 85))
+            }
+
             setText(
                 preferences.getString(
                     PriceAlertService.PREF_TARGET,
@@ -489,20 +776,62 @@ class MainActivity : Activity() {
                 )
             )
         }
-        content.addView(targetInput)
 
-        // Отдельное включение и выключение звука ценового оповещения.
+        actionPanel.addView(
+            targetInput,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            )
+        )
+
         val soundSwitch = Switch(this).apply {
             text = "Звук ценового оповещения"
-            setTextColor(Color.BLACK)
+            textSize = 14f
+            setTextColor(white)
+
             isChecked = preferences.getBoolean(
                 PriceAlertService.PREF_SOUND,
                 true
             )
         }
-        content.addView(soundSwitch)
 
-        // Ползунок громкости сохраняет регулировку от 0 до 100 процентов.
+        actionPanel.addView(soundSwitch)
+
+        addPanelLabel("Системный звук уведомления")
+
+        val soundButton = makePanelButton(
+            "Выбрать звук Android"
+        )
+
+        soundNameView = TextView(this).apply {
+            text = getSelectedSoundTitle()
+            textSize = 12f
+            setTextColor(Color.LTGRAY)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(3), dp(3), 0, dp(3))
+        }
+
+        soundButton.setOnClickListener {
+            openSystemSoundPicker()
+        }
+
+        actionPanel.addView(
+            soundButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(42)
+            )
+        )
+
+        actionPanel.addView(
+            soundNameView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(30)
+            )
+        )
+
         val savedVolume = preferences.getInt(
             PriceAlertService.PREF_VOLUME,
             90
@@ -510,17 +839,19 @@ class MainActivity : Activity() {
 
         val volumeLabel = TextView(this).apply {
             text = "Громкость сигнала: $savedVolume%"
-            setTextColor(Color.BLACK)
-            textSize = 14f
-            setPadding(0, dp(10), 0, dp(2))
+            setTextColor(white)
+            textSize = 13f
+            setPadding(0, dp(7), 0, dp(2))
         }
-        content.addView(volumeLabel)
+
+        actionPanel.addView(volumeLabel)
 
         val volumeSeekBar = SeekBar(this).apply {
             max = 100
             progress = savedVolume
         }
-        content.addView(
+
+        actionPanel.addView(
             volumeSeekBar,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -535,7 +866,8 @@ class MainActivity : Activity() {
                     progress: Int,
                     fromUser: Boolean
                 ) {
-                    volumeLabel.text = "Громкость сигнала: $progress%"
+                    volumeLabel.text =
+                        "Громкость сигнала: $progress%"
                 }
 
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
@@ -544,48 +876,305 @@ class MainActivity : Activity() {
             }
         )
 
-        AlertDialog.Builder(this)
-            .setTitle("Ценовое оповещение")
-            .setView(content)
-            .setPositiveButton("Сохранить") { _, _ ->
-                val symbol = coinOptions[spinner.selectedItemPosition].symbol
-                val target = targetInput.text
-                    .toString()
-                    .trim()
-                    .replace(',', '.')
-                    .toDoubleOrNull()
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(3))
+        }
 
-                if (target == null || !target.isFinite() || target <= 0.0) {
-                    AlertDialog.Builder(this)
-                        .setMessage("Введите корректную целевую цену больше нуля.")
-                        .setPositiveButton("ОК", null)
-                        .show()
-                    return@setPositiveButton
-                }
+        val cancelButton = makePanelButton("Отмена")
+        val saveButton = makePanelButton("Сохранить")
 
-                preferences.edit()
-                    .putString(PriceAlertService.PREF_SYMBOL, symbol)
-                    .putString(PriceAlertService.PREF_TARGET, target.toString())
-                    .putBoolean(PriceAlertService.PREF_SOUND, soundSwitch.isChecked)
-                    .putInt(
-                        PriceAlertService.PREF_VOLUME,
-                        volumeSeekBar.progress.coerceIn(0, 100)
-                    )
-                    // Если цена задана, отслеживание включается автоматически.
-                    .putBoolean(PriceAlertService.PREF_ENABLED, true)
-                    .apply()
+        cancelButton.setOnClickListener {
+            closeActionPanel()
+        }
 
-                startPriceAlertService()
+        saveButton.setOnClickListener {
+            val symbol = coinOptions[
+                spinner.selectedItemPosition.coerceIn(
+                    0,
+                    coinOptions.lastIndex
+                )
+            ].symbol
+
+            val target = targetInput.text
+                .toString()
+                .trim()
+                .replace(',', '.')
+                .toDoubleOrNull()
+
+            if (
+                target == null ||
+                !target.isFinite() ||
+                target <= 0.0
+            ) {
+                targetInput.error =
+                    "Введите корректную цену больше нуля"
+                targetInput.requestFocus()
+                return@setOnClickListener
             }
-            .setNegativeButton("Отмена", null)
-            .show()
+
+            preferences.edit()
+                .putString(
+                    PriceAlertService.PREF_SYMBOL,
+                    symbol
+                )
+                .putString(
+                    PriceAlertService.PREF_TARGET,
+                    target.toString()
+                )
+                .putBoolean(
+                    PriceAlertService.PREF_SOUND,
+                    soundSwitch.isChecked
+                )
+                .putInt(
+                    PriceAlertService.PREF_VOLUME,
+                    volumeSeekBar.progress.coerceIn(0, 100)
+                )
+                .putBoolean(
+                    PriceAlertService.PREF_ENABLED,
+                    true
+                )
+                .apply()
+
+            closeActionPanel()
+            startPriceAlertService()
+
+            Toast.makeText(
+                this,
+                "Ценовое оповещение сохранено",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        buttons.addView(
+            cancelButton,
+            LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                marginEnd = dp(6)
+            }
+        )
+
+        buttons.addView(
+            saveButton,
+            LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                marginStart = dp(6)
+            }
+        )
+
+        actionPanel.addView(buttons)
+    }
+
+    private fun getSelectedSoundUri(): Uri? {
+        val saved = preferences.getString(
+            PriceAlertService.PREF_SOUND_URI,
+            null
+        )
+
+        if (saved == "silent") return null
+
+        if (saved.isNullOrBlank()) {
+            return RingtoneManager.getDefaultUri(
+                RingtoneManager.TYPE_NOTIFICATION
+            )
+        }
+
+        return try {
+            Uri.parse(saved)
+        } catch (_: Exception) {
+            RingtoneManager.getDefaultUri(
+                RingtoneManager.TYPE_NOTIFICATION
+            )
+        }
+    }
+
+    private fun getSelectedSoundTitle(): String {
+        val saved = preferences.getString(
+            PriceAlertService.PREF_SOUND_URI,
+            null
+        )
+
+        if (saved == "silent") return "Без звука"
+
+        val uri = getSelectedSoundUri()
+            ?: return "Без звука"
+
+        return try {
+            RingtoneManager.getRingtone(this, uri)
+                ?.getTitle(this)
+                ?: "Системный звук уведомления"
+        } catch (_: Exception) {
+            "Системный звук уведомления"
+        }
+    }
+
+    private fun openSystemSoundPicker() {
+        val intent = Intent(
+            RingtoneManager.ACTION_RINGTONE_PICKER
+        ).apply {
+            putExtra(
+                RingtoneManager.EXTRA_RINGTONE_TYPE,
+                RingtoneManager.TYPE_NOTIFICATION
+            )
+
+            putExtra(
+                RingtoneManager.EXTRA_RINGTONE_TITLE,
+                "Выберите звук ценового оповещения"
+            )
+
+            putExtra(
+                RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT,
+                true
+            )
+
+            putExtra(
+                RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT,
+                true
+            )
+
+            putExtra(
+                RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
+                getSelectedSoundUri()
+            )
+        }
+
+        try {
+            startActivityForResult(
+                intent,
+                REQUEST_RINGTONE
+            )
+        } catch (_: Exception) {
+            Toast.makeText(
+                this,
+                "Не удалось открыть выбор системного звука",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+
+        if (
+            requestCode == REQUEST_RINGTONE &&
+            resultCode == RESULT_OK
+        ) {
+            val uri: Uri? = data?.getParcelableExtra(
+                RingtoneManager.EXTRA_RINGTONE_PICKED_URI
+            )
+
+            preferences.edit()
+                .putString(
+                    PriceAlertService.PREF_SOUND_URI,
+                    uri?.toString() ?: "silent"
+                )
+                .apply()
+
+            soundNameView?.text = getSelectedSoundTitle()
+        }
+    }
+
+    private fun showCurrencyPicker() {
+        prepareActionPanel(
+            "pair",
+            "ВЫБЕРИТЕ КРИПТОВАЛЮТНУЮ ПАРУ"
+        )
+
+        coinOptions.forEach { coin ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+
+                setPadding(dp(8), dp(5), dp(8), dp(5))
+
+                background = GradientDrawable().apply {
+                    setColor(Color.rgb(28, 28, 32))
+                    cornerRadius = dp(7).toFloat()
+                }
+            }
+
+            val logo = TextView(this).apply {
+                text = coin.logo
+                textSize = 20f
+                setTextColor(white)
+                gravity = Gravity.CENTER
+                typeface = Typeface.DEFAULT_BOLD
+
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(coin.color)
+                }
+            }
+
+            val name = TextView(this).apply {
+                text = coin.title
+                textSize = 15f
+                setTextColor(white)
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), 0, 0, 0)
+            }
+
+            val selectedMark = TextView(this).apply {
+                text = if (coin.symbol == selectedSymbol) "✓" else ""
+                textSize = 20f
+                setTextColor(Color.rgb(190, 130, 255))
+                gravity = Gravity.CENTER
+            }
+
+            row.addView(
+                logo,
+                LinearLayout.LayoutParams(dp(36), dp(36))
+            )
+
+            row.addView(
+                name,
+                LinearLayout.LayoutParams(0, dp(42), 1f)
+            )
+
+            row.addView(
+                selectedMark,
+                LinearLayout.LayoutParams(dp(35), dp(42))
+            )
+
+            row.setOnClickListener {
+                val newSymbol = coin.symbol
+                closeActionPanel()
+
+                if (newSymbol != selectedSymbol) {
+                    changeCurrency(newSymbol)
+                }
+            }
+
+            val rowParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            )
+
+            rowParams.bottomMargin = dp(4)
+
+            actionPanel.addView(row, rowParams)
+        }
     }
 
     private fun startPriceAlertService() {
-        val intent = Intent(this, PriceAlertService::class.java)
+        val intent = Intent(
+            this,
+            PriceAlertService::class.java
+        )
+
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ContextCompat.startForegroundService(this, intent)
+                ContextCompat.startForegroundService(
+                    this,
+                    intent
+                )
             } else {
                 startService(intent)
             }
@@ -596,55 +1185,59 @@ class MainActivity : Activity() {
 
     private fun updateCurrencyHeader() {
         if (!::coinIcon.isInitialized) return
+
         val coin = currentCoin()
+
         titleView.text = coin.title
         selectedPairView.text = coin.title
         coinIcon.text = coin.logo
+
         coinIcon.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(coin.color)
         }
     }
 
-    private fun showCurrencyPicker() {
-        val names = coinOptions.map { it.title }.toTypedArray()
-        val selectedIndex = coinOptions
-            .indexOfFirst { it.symbol == selectedSymbol }
-            .coerceAtLeast(0)
-
-        AlertDialog.Builder(this)
-            .setTitle("Выберите криптовалютную пару")
-            .setSingleChoiceItems(names, selectedIndex) { dialog, which ->
-                val newSymbol = coinOptions[which].symbol
-                dialog.dismiss()
-                if (newSymbol != selectedSymbol) changeCurrency(newSymbol)
-            }
-            .setNegativeButton("Отмена", null)
-            .show()
-    }
-
     private fun changeCurrency(newSymbol: String) {
         if (coinOptions.none { it.symbol == newSymbol }) return
+
         selectedSymbol = newSymbol
-        preferences.edit().putString("selected_symbol", newSymbol).apply()
+
+        preferences.edit()
+            .putString("selected_symbol", newSymbol)
+            .apply()
+
         connectionGeneration++
+
         socket?.cancel()
         socket = null
+
         handler.removeCallbacks(reconnectTask)
+
         currentPrice = 0.0
         currentPercent = 0.0
+
         candles.clear()
+
         updateCurrencyHeader()
+
         priceView.text = "Загрузка..."
         priceView.setTextColor(white)
+
         chartView.setCandles(emptyList())
-        chartView.setLevels(null, null, null, null, null, null)
+        chartView.setLevels(
+            null, null, null,
+            null, null, null
+        )
+
         setLevelText(s1View, "S1", null, red)
         setLevelText(s2View, "S2", null, red)
         setLevelText(s3View, "S3", null, red)
+
         setLevelText(r1View, "R1", null, green)
         setLevelText(r2View, "R2", null, green)
         setLevelText(r3View, "R3", null, green)
+
         fetchLatestPrice()
         fetchCandles()
         fetchSupportResistance()
@@ -684,7 +1277,10 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (::priceView.isInitialized) scheduleEnabledNotifications()
+
+        if (::priceView.isInitialized) {
+            scheduleEnabledNotifications()
+        }
     }
 
     private fun scheduleEnabledNotifications() {
@@ -697,11 +1293,15 @@ class MainActivity : Activity() {
 
     private fun requestExactAlarmAccessIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val manager = getSystemService(ALARM_SERVICE) as AlarmManager
+            val manager =
+                getSystemService(ALARM_SERVICE) as AlarmManager
+
             if (!manager.canScheduleExactAlarms()) {
                 try {
                     startActivity(
-                        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                        Intent(
+                            Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM
+                        ).apply {
                             data = Uri.parse("package:$packageName")
                         }
                     )
@@ -713,22 +1313,39 @@ class MainActivity : Activity() {
 
     private fun fetchLatestPrice() {
         val symbol = selectedSymbol
+
         val request = Request.Builder()
-            .url("https://api.binance.com/api/v3/ticker/24hr?symbol=$symbol")
+            .url(
+                "https://api.binance.com/api/v3/ticker/24hr?symbol=$symbol"
+            )
             .build()
 
         client.newCall(request).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: java.io.IOException) {}
+            override fun onFailure(
+                call: Call,
+                e: java.io.IOException
+            ) {}
 
-            override fun onResponse(call: Call, response: Response) {
+            override fun onResponse(
+                call: Call,
+                response: Response
+            ) {
                 response.use {
                     if (!it.isSuccessful) return
+
                     try {
-                        val data = JSONObject(it.body?.string() ?: return)
+                        val data = JSONObject(
+                            it.body?.string() ?: return
+                        )
+
                         val price = data.getDouble("lastPrice")
                         val percent = data.getDouble("priceChangePercent")
+
                         handler.post {
-                            if (!destroyed && selectedSymbol == symbol) {
+                            if (
+                                !destroyed &&
+                                selectedSymbol == symbol
+                            ) {
                                 currentPrice = price
                                 currentPercent = percent
                                 updatePriceViews()
@@ -743,22 +1360,36 @@ class MainActivity : Activity() {
 
     private fun fetchCandles() {
         val symbol = selectedSymbol
+
         val request = Request.Builder()
-            .url("https://api.binance.com/api/v3/klines?symbol=$symbol&interval=5m&limit=100")
+            .url(
+                "https://api.binance.com/api/v3/klines?symbol=$symbol&interval=5m&limit=100"
+            )
             .build()
 
         client.newCall(request).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: java.io.IOException) {}
+            override fun onFailure(
+                call: Call,
+                e: java.io.IOException
+            ) {}
 
-            override fun onResponse(call: Call, response: Response) {
+            override fun onResponse(
+                call: Call,
+                response: Response
+            ) {
                 response.use {
                     if (!it.isSuccessful) return
+
                     try {
-                        val array = JSONArray(it.body?.string() ?: return)
+                        val array = JSONArray(
+                            it.body?.string() ?: return
+                        )
+
                         val loaded = mutableListOf<Candle>()
 
                         for (i in 0 until array.length()) {
                             val row = array.getJSONArray(i)
+
                             loaded.add(
                                 Candle(
                                     row.getLong(0),
@@ -772,9 +1403,14 @@ class MainActivity : Activity() {
                         }
 
                         handler.post {
-                            if (!destroyed && selectedSymbol == symbol && loaded.isNotEmpty()) {
+                            if (
+                                !destroyed &&
+                                selectedSymbol == symbol &&
+                                loaded.isNotEmpty()
+                            ) {
                                 candles.clear()
                                 candles.addAll(loaded)
+
                                 chartView.setCandles(candles.toList())
                                 updateLiveCandle()
                             }
@@ -788,47 +1424,78 @@ class MainActivity : Activity() {
 
     private fun updateLiveCandle() {
         if (currentPrice <= 0.0 || candles.isEmpty()) return
-        val bucket = (System.currentTimeMillis() / 300_000L) * 300_000L
+
+        val bucket =
+            (System.currentTimeMillis() / 300_000L) * 300_000L
+
         val last = candles.last()
         val price = currentPrice
 
         when {
-            last.time == bucket -> candles[candles.lastIndex] = last.copy(
-                high = max(last.high, price),
-                low = min(last.low, price),
-                close = price
-            )
+            last.time == bucket -> {
+                candles[candles.lastIndex] = last.copy(
+                    high = max(last.high, price),
+                    low = min(last.low, price),
+                    close = price
+                )
+            }
 
-            last.time < bucket -> candles.add(
-                Candle(bucket, price, price, price, price, 0.0)
-            )
+            last.time < bucket -> {
+                candles.add(
+                    Candle(
+                        bucket,
+                        price,
+                        price,
+                        price,
+                        price,
+                        0.0
+                    )
+                )
+            }
 
             else -> return
         }
 
-        while (candles.size > 100) candles.removeAt(0)
+        while (candles.size > 100) {
+            candles.removeAt(0)
+        }
+
         chartView.setCandles(candles.toList())
         updatePriceViews()
     }
 
     private fun fetchSupportResistance() {
         val symbol = selectedSymbol
+
         val request = Request.Builder()
-            .url("https://api.binance.com/api/v3/klines?symbol=$symbol&interval=5m&limit=288")
+            .url(
+                "https://api.binance.com/api/v3/klines?symbol=$symbol&interval=5m&limit=288"
+            )
             .build()
 
         client.newCall(request).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: java.io.IOException) {}
+            override fun onFailure(
+                call: Call,
+                e: java.io.IOException
+            ) {}
 
-            override fun onResponse(call: Call, response: Response) {
+            override fun onResponse(
+                call: Call,
+                response: Response
+            ) {
                 response.use {
                     if (!it.isSuccessful) return
+
                     try {
-                        val array = JSONArray(it.body?.string() ?: return)
+                        val array = JSONArray(
+                            it.body?.string() ?: return
+                        )
+
                         val data = mutableListOf<Candle>()
 
                         for (i in 0 until array.length()) {
                             val row = array.getJSONArray(i)
+
                             data.add(
                                 Candle(
                                     row.getLong(0),
@@ -842,8 +1509,12 @@ class MainActivity : Activity() {
                         }
 
                         val levels = calculateLevels(data)
+
                         handler.post {
-                            if (!destroyed && selectedSymbol == symbol) {
+                            if (
+                                !destroyed &&
+                                selectedSymbol == symbol
+                            ) {
                                 showSupportResistance(levels)
                             }
                         }
@@ -854,14 +1525,21 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun calculateLevels(data: List<Candle>): PriceLevels {
+    private fun calculateLevels(
+        data: List<Candle>
+    ): PriceLevels {
         if (data.size < 10) return PriceLevels()
-        val price = currentPrice.takeIf { it > 0.0 } ?: data.last().close
+
+        val price = currentPrice.takeIf {
+            it > 0.0
+        } ?: data.last().close
+
         val lows = mutableListOf<Double>()
         val highs = mutableListOf<Double>()
 
         for (i in 2 until data.size - 2) {
             val candle = data[i]
+
             if (
                 candle.low < data[i - 1].low &&
                 candle.low < data[i - 2].low &&
@@ -881,24 +1559,42 @@ class MainActivity : Activity() {
             }
         }
 
-        fun nearest(values: List<Double>, below: Boolean, excluded: Double): List<Double> {
+        fun nearest(
+            values: List<Double>,
+            below: Boolean,
+            excluded: Double
+        ): List<Double> {
             val sorted = values
-                .filter { if (below) it < price else it > price }
-                .filter { abs(it - excluded) / excluded >= 0.0015 }
-                .sortedBy { abs(it - price) }
+                .filter {
+                    if (below) it < price else it > price
+                }
+                .filter {
+                    abs(it - excluded) / excluded >= 0.0015
+                }
+                .sortedBy {
+                    abs(it - price)
+                }
 
             val result = mutableListOf<Double>()
+
             for (value in sorted) {
-                if (result.none { abs(it - value) / value < 0.0015 }) {
+                if (
+                    result.none {
+                        abs(it - value) / value < 0.0015
+                    }
+                ) {
                     result.add(value)
                 }
+
                 if (result.size == 2) break
             }
+
             return result
         }
 
         val deepestSupport = data.minOf { it.low }
         val highestResistance = data.maxOf { it.high }
+
         val supports = nearest(lows, true, deepestSupport)
         val resistances = nearest(highs, false, highestResistance)
 
@@ -912,14 +1608,19 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun showSupportResistance(levels: PriceLevels) {
+    private fun showSupportResistance(
+        levels: PriceLevels
+    ) {
         if (destroyed || !::s1View.isInitialized) return
+
         setLevelText(s1View, "S1", levels.s1, red)
         setLevelText(s2View, "S2", levels.s2, red)
         setLevelText(s3View, "S3", levels.s3, red)
+
         setLevelText(r1View, "R1", levels.r1, green)
         setLevelText(r2View, "R2", levels.r2, green)
         setLevelText(r3View, "R3", levels.r3, green)
+
         chartView.setLevels(
             levels.s1,
             levels.s2,
@@ -932,50 +1633,79 @@ class MainActivity : Activity() {
 
     private fun connectToBinance() {
         if (destroyed) return
+
         socket?.cancel()
+
         val symbol = selectedSymbol.lowercase(Locale.US)
         val generation = ++connectionGeneration
+
         val request = Request.Builder()
-            .url("wss://stream.binance.com:9443/ws/${symbol}@ticker")
+            .url(
+                "wss://stream.binance.com:9443/ws/${symbol}@ticker"
+            )
             .build()
 
-        socket = client.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {}
+        socket = client.newWebSocket(
+            request,
+            object : WebSocketListener() {
 
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                if (generation != connectionGeneration) return
-                try {
-                    val data = JSONObject(text)
-                    val price = data.getDouble("c")
-                    val percent = data.getDouble("P")
-                    handler.post {
-                        if (
-                            !destroyed &&
-                            generation == connectionGeneration &&
-                            selectedSymbol.equals(symbol, ignoreCase = true)
-                        ) {
-                            currentPrice = price
-                            currentPercent = percent
-                            updatePriceViews()
-                            updateLiveCandle()
+                override fun onOpen(
+                    webSocket: WebSocket,
+                    response: Response
+                ) {}
+
+                override fun onMessage(
+                    webSocket: WebSocket,
+                    text: String
+                ) {
+                    if (generation != connectionGeneration) return
+
+                    try {
+                        val data = JSONObject(text)
+                        val price = data.getDouble("c")
+                        val percent = data.getDouble("P")
+
+                        handler.post {
+                            if (
+                                !destroyed &&
+                                generation == connectionGeneration &&
+                                selectedSymbol.equals(
+                                    symbol,
+                                    ignoreCase = true
+                                )
+                            ) {
+                                currentPrice = price
+                                currentPercent = percent
+
+                                updatePriceViews()
+                                updateLiveCandle()
+                            }
                         }
+                    } catch (_: Exception) {
                     }
-                } catch (_: Exception) {
+                }
+
+                override fun onFailure(
+                    webSocket: WebSocket,
+                    t: Throwable,
+                    response: Response?
+                ) {
+                    if (generation == connectionGeneration) {
+                        scheduleReconnect()
+                    }
+                }
+
+                override fun onClosed(
+                    webSocket: WebSocket,
+                    code: Int,
+                    reason: String
+                ) {
+                    if (generation == connectionGeneration) {
+                        scheduleReconnect()
+                    }
                 }
             }
-
-            override fun onFailure(
-                webSocket: WebSocket,
-                t: Throwable,
-                response: Response?
-            ) {
-                if (generation == connectionGeneration) scheduleReconnect()
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (generation == connectionGeneration) scheduleReconnect()
-            }
-        })
+        )
     }
 
     private fun scheduleReconnect() {
@@ -988,30 +1718,61 @@ class MainActivity : Activity() {
     }
 
     private fun updatePriceViews() {
-        if (!::priceView.isInitialized || currentPrice <= 0.0) return
-        priceView.text = String.format(Locale.US, "%,.2f", currentPrice)
+        if (!::priceView.isInitialized || currentPrice <= 0.0) {
+            return
+        }
+
+        priceView.text = String.format(
+            Locale.US,
+            "%,.2f",
+            currentPrice
+        )
+
         val isGreen = candles.lastOrNull()?.let {
             currentPrice >= it.open
         } ?: (currentPercent >= 0.0)
-        priceView.setTextColor(if (isGreen) green else red)
+
+        priceView.setTextColor(
+            if (isGreen) green else red
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (
+            (::actionPanel.isInitialized &&
+                actionPanel.visibility == View.VISIBLE) ||
+            (::settingsPanel.isInitialized &&
+                settingsPanel.visibility == View.VISIBLE)
+        ) {
+            closeActionPanel()
+            settingsPanel.visibility = View.GONE
+        } else {
+            super.onBackPressed()
+        }
     }
 
     override fun onDestroy() {
         destroyed = true
         connectionGeneration++
+
         handler.removeCallbacks(reconnectTask)
         handler.removeCallbacks(chartRefreshTask)
         handler.removeCallbacks(liveCandleTask)
         handler.removeCallbacks(supportRefreshTask)
+
         socket?.cancel()
+
         client.dispatcher.cancelAll()
         client.connectionPool.evictAll()
         client.dispatcher.executorService.shutdown()
+
         super.onDestroy()
     }
 
     companion object {
         private const val REQUEST_NOTIFICATIONS = 100
+        private const val REQUEST_RINGTONE = 101
     }
 }
 
@@ -1033,7 +1794,10 @@ private data class PriceLevels(
     val r3: Double? = null
 )
 
-private class CandleChartView(context: android.content.Context) : View(context) {
+private class CandleChartView(
+    context: android.content.Context
+) : View(context) {
+
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = v * density
 
@@ -1105,12 +1869,15 @@ private class CandleChartView(context: android.content.Context) : View(context) 
     }
 
     private var values: List<Candle> = emptyList()
+
     private var support1: Double? = null
     private var support2: Double? = null
     private var support3: Double? = null
+
     private var resistance1: Double? = null
     private var resistance2: Double? = null
     private var resistance3: Double? = null
+
     private var visibleCount = 40
     private var offsetFromLatest = 0f
     private val rightCandleGap = 38f
@@ -1126,28 +1893,35 @@ private class CandleChartView(context: android.content.Context) : View(context) 
         support1 = s1
         support2 = s2
         support3 = s3
+
         resistance1 = r1
         resistance2 = r2
         resistance3 = r3
+
         invalidate()
     }
 
     fun setCandles(data: List<Candle>) {
         values = data.toList()
+
         offsetFromLatest = offsetFromLatest.coerceIn(
             0f,
             (values.size - 1).coerceAtLeast(0).toFloat()
         )
+
         invalidate()
     }
 
     private val scaleDetector = ScaleGestureDetector(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            override fun onScale(detector: ScaleGestureDetector): Boolean {
-                visibleCount = (visibleCount / detector.scaleFactor)
-                    .toInt()
-                    .coerceIn(15, 100)
+            override fun onScale(
+                detector: ScaleGestureDetector
+            ): Boolean {
+                visibleCount = (
+                    visibleCount / detector.scaleFactor
+                ).toInt().coerceIn(15, 100)
+
                 invalidate()
                 return true
             }
@@ -1157,6 +1931,7 @@ private class CandleChartView(context: android.content.Context) : View(context) 
     private val gestureDetector = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
+
             override fun onDown(e: MotionEvent): Boolean = true
 
             override fun onScroll(
@@ -1165,13 +1940,20 @@ private class CandleChartView(context: android.content.Context) : View(context) 
                 distanceX: Float,
                 distanceY: Float
             ): Boolean {
-                val plotWidth = width - dp(88f) - dp(rightCandleGap)
+                val plotWidth =
+                    width - dp(88f) - dp(rightCandleGap)
+
                 val step = plotWidth / visibleCount.coerceAtLeast(1)
-                if (step > 0f) offsetFromLatest += distanceX / step
+
+                if (step > 0f) {
+                    offsetFromLatest += distanceX / step
+                }
+
                 offsetFromLatest = offsetFromLatest.coerceIn(
                     0f,
                     (values.size - 1).coerceAtLeast(0).toFloat()
                 )
+
                 invalidate()
                 return true
             }
@@ -1180,14 +1962,17 @@ private class CandleChartView(context: android.content.Context) : View(context) 
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         parent?.requestDisallowInterceptTouchEvent(true)
+
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
+
         if (
             event.action == MotionEvent.ACTION_UP ||
             event.action == MotionEvent.ACTION_CANCEL
         ) {
             performClick()
         }
+
         return true
     }
 
@@ -1217,10 +2002,14 @@ private class CandleChartView(context: android.content.Context) : View(context) 
             return
         }
 
-        val endIndex = (values.size - offsetFromLatest.toInt())
-            .coerceIn(1, values.size)
+        val endIndex = (
+            values.size - offsetFromLatest.toInt()
+        ).coerceIn(1, values.size)
+
         val startIndex = (endIndex - visibleCount).coerceAtLeast(0)
+
         val shown = values.subList(startIndex, endIndex)
+
         if (shown.isEmpty()) return
 
         val volumeHeight = dp(76f)
@@ -1229,28 +2018,48 @@ private class CandleChartView(context: android.content.Context) : View(context) 
 
         val minPrice = shown.minOf { it.low }
         val maxPrice = shown.maxOf { it.high }
+
         val spread = (maxPrice - minPrice).coerceAtLeast(1.0)
         val padding = spread * 0.09
+
         val chartMin = minPrice - padding
         val chartMax = maxPrice + padding
         val totalSpread = chartMax - chartMin
 
-        fun y(price: Double): Float =
-            priceBottom - ((price - chartMin) / totalSpread).toFloat() *
+        fun y(price: Double): Float {
+            return priceBottom -
+                ((price - chartMin) / totalSpread).toFloat() *
                 (priceBottom - top)
+        }
 
         val plotWidth = right - left - dp(rightCandleGap)
+
         if (plotWidth <= 0f) return
 
-        val candleWidth = (plotWidth / shown.size * 0.62f)
-            .coerceAtLeast(dp(2f))
+        val candleWidth = (
+            plotWidth / shown.size * 0.62f
+        ).coerceAtLeast(dp(2f))
 
         for (i in 0..4) {
             val gridY = top + (priceBottom - top) * i / 4f
-            canvas.drawLine(left, gridY, right, gridY, gridPaint)
-            val priceAtLine = chartMax - totalSpread * i / 4.0
+
+            canvas.drawLine(
+                left,
+                gridY,
+                right,
+                gridY,
+                gridPaint
+            )
+
+            val priceAtLine =
+                chartMax - totalSpread * i / 4.0
+
             canvas.drawText(
-                String.format(Locale.US, "%,.0f", priceAtLine),
+                String.format(
+                    Locale.US,
+                    "%,.0f",
+                    priceAtLine
+                ),
                 right + dp(8f),
                 gridY + dp(5f),
                 axisPaint
@@ -1261,16 +2070,33 @@ private class CandleChartView(context: android.content.Context) : View(context) 
         canvas.drawLine(left, top, left, bottom, borderPaint)
         canvas.drawLine(right, top, right, bottom, borderPaint)
         canvas.drawLine(left, bottom, right, bottom, borderPaint)
-        canvas.drawLine(left, volumeTop, right, volumeTop, gridPaint)
 
-        val maxVolume = shown.maxOfOrNull { it.volume }
-            ?.coerceAtLeast(0.000001) ?: 1.0
+        canvas.drawLine(
+            left,
+            volumeTop,
+            right,
+            volumeTop,
+            gridPaint
+        )
+
+        val maxVolume = shown.maxOfOrNull {
+            it.volume
+        }?.coerceAtLeast(0.000001) ?: 1.0
 
         shown.forEachIndexed { index, candle ->
-            val x = left + (index + 0.5f) * plotWidth / shown.size
-            val barHeight = (candle.volume / maxVolume).toFloat() *
+            val x = left +
+                (index + 0.5f) * plotWidth / shown.size
+
+            val barHeight =
+                (candle.volume / maxVolume).toFloat() *
                 (volumeHeight - dp(5f))
-            val paint = if (candle.close >= candle.open) volumeGreen else volumeRed
+
+            val paint = if (candle.close >= candle.open) {
+                volumeGreen
+            } else {
+                volumeRed
+            }
+
             canvas.drawRect(
                 x - candleWidth / 2f,
                 bottom - barHeight,
@@ -1280,18 +2106,38 @@ private class CandleChartView(context: android.content.Context) : View(context) 
             )
         }
 
-        fun drawLevel(value: Double?, name: String, color: Int) {
-            if (value == null || value < chartMin || value > chartMax) return
+        fun drawLevel(
+            value: Double?,
+            name: String,
+            color: Int
+        ) {
+            if (
+                value == null ||
+                value < chartMin ||
+                value > chartMax
+            ) {
+                return
+            }
+
             val levelY = y(value)
+
             val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.color = color
                 strokeWidth = dp(2.2f)
                 style = Paint.Style.STROKE
             }
-            canvas.drawLine(left, levelY, right, levelY, linePaint)
+
+            canvas.drawLine(
+                left,
+                levelY,
+                right,
+                levelY,
+                linePaint
+            )
 
             val labelWidth = dp(31f)
             val labelHeight = dp(19f)
+
             tagPaint.color = color
 
             val labelRect = RectF(
@@ -1300,7 +2146,14 @@ private class CandleChartView(context: android.content.Context) : View(context) 
                 left + dp(5f) + labelWidth,
                 levelY + labelHeight / 2f
             )
-            canvas.drawRoundRect(labelRect, dp(4f), dp(4f), tagPaint)
+
+            canvas.drawRoundRect(
+                labelRect,
+                dp(4f),
+                dp(4f),
+                tagPaint
+            )
+
             canvas.drawText(
                 name,
                 labelRect.centerX(),
@@ -1308,16 +2161,29 @@ private class CandleChartView(context: android.content.Context) : View(context) 
                 tagTextPaint
             )
 
-            val priceText = String.format(Locale.US, "%,.2f", value)
+            val priceText = String.format(
+                Locale.US,
+                "%,.2f",
+                value
+            )
+
             val tagWidth = dp(72f)
             val tagHeight = dp(19f)
+
             val priceRect = RectF(
                 right + dp(3f),
                 levelY - tagHeight / 2f,
                 right + dp(3f) + tagWidth,
                 levelY + tagHeight / 2f
             )
-            canvas.drawRoundRect(priceRect, dp(4f), dp(4f), tagPaint)
+
+            canvas.drawRoundRect(
+                priceRect,
+                dp(4f),
+                dp(4f),
+                tagPaint
+            )
+
             canvas.drawText(
                 priceText,
                 priceRect.centerX(),
@@ -1329,22 +2195,36 @@ private class CandleChartView(context: android.content.Context) : View(context) 
         drawLevel(support1, "S1", Color.rgb(125, 15, 30))
         drawLevel(support2, "S2", Color.rgb(125, 15, 30))
         drawLevel(support3, "S3", Color.rgb(125, 15, 30))
+
         drawLevel(resistance1, "R1", Color.rgb(0, 105, 40))
         drawLevel(resistance2, "R2", Color.rgb(0, 105, 40))
         drawLevel(resistance3, "R3", Color.rgb(0, 105, 40))
 
         shown.forEachIndexed { index, candle ->
-            val x = left + (index + 0.5f) * plotWidth / shown.size
+            val x = left +
+                (index + 0.5f) * plotWidth / shown.size
+
             val isGreen = candle.close >= candle.open
+
             val stroke = if (isGreen) greenPaint else redPaint
             val fill = if (isGreen) greenFill else redFill
 
-            canvas.drawLine(x, y(candle.high), x, y(candle.low), stroke)
+            canvas.drawLine(
+                x,
+                y(candle.high),
+                x,
+                y(candle.low),
+                stroke
+            )
 
             val openY = y(candle.open)
             val closeY = y(candle.close)
+
             val rectTop = min(openY, closeY)
-            val rectBottom = max(openY, closeY).coerceAtLeast(rectTop + dp(2f))
+            val rectBottom = max(
+                openY,
+                closeY
+            ).coerceAtLeast(rectTop + dp(2f))
 
             canvas.drawRect(
                 x - candleWidth / 2f,
@@ -1355,12 +2235,21 @@ private class CandleChartView(context: android.content.Context) : View(context) 
             )
         }
 
-        val formatter = SimpleDateFormat("HH:mm", Locale.US)
+        val formatter = SimpleDateFormat(
+            "HH:mm",
+            Locale.US
+        )
+
         for (i in 0..3) {
-            val index = (i * (shown.size - 1) / 3)
-                .coerceIn(0, shown.lastIndex)
+            val index = (
+                i * (shown.size - 1) / 3
+            ).coerceIn(0, shown.lastIndex)
+
             val candle = shown[index]
-            val x = left + (index + 0.5f) * plotWidth / shown.size
+
+            val x = left +
+                (index + 0.5f) * plotWidth / shown.size
+
             canvas.drawText(
                 formatter.format(Date(candle.time)),
                 x,
@@ -1372,16 +2261,20 @@ private class CandleChartView(context: android.content.Context) : View(context) 
 }
 
 /**
- * Отдельная foreground-служба.
- * Отслеживает выбранную в меню ценового оповещения пару.
+ * Фоновая служба ценового оповещения.
+ * Сохраняет отслеживание цены при закрытом приложении.
  */
 class PriceAlertService : android.app.Service() {
 
     private val serviceHandler = Handler(Looper.getMainLooper())
+
     private var alertSocket: WebSocket? = null
     private var reconnectRunnable: Runnable? = null
+
     private var previousPrice = 0.0
     private var activeSymbol = ""
+
+    private val activeRingtones = mutableListOf<Ringtone>()
 
     private val httpClient = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -1395,7 +2288,9 @@ class PriceAlertService : android.app.Service() {
 
     override fun onCreate() {
         super.onCreate()
+
         createNotificationChannel()
+
         startForeground(
             NOTIFICATION_ID,
             buildNotification("Ожидание данных Binance")
@@ -1412,8 +2307,15 @@ class PriceAlertService : android.app.Service() {
             return START_NOT_STICKY
         }
 
-        val symbol = prefs.getString(PREF_SYMBOL, "BTCUSDT") ?: "BTCUSDT"
-        val target = prefs.getString(PREF_TARGET, "")?.toDoubleOrNull() ?: 0.0
+        val symbol = prefs.getString(
+            PREF_SYMBOL,
+            "BTCUSDT"
+        ) ?: "BTCUSDT"
+
+        val target = prefs.getString(
+            PREF_TARGET,
+            ""
+        )?.toDoubleOrNull() ?: 0.0
 
         if (
             target <= 0.0 ||
@@ -1423,7 +2325,10 @@ class PriceAlertService : android.app.Service() {
             return START_NOT_STICKY
         }
 
-        if (symbol != activeSymbol || alertSocket == null) {
+        if (
+            symbol != activeSymbol ||
+            alertSocket == null
+        ) {
             activeSymbol = symbol
             previousPrice = 0.0
             connect(symbol)
@@ -1434,6 +2339,7 @@ class PriceAlertService : android.app.Service() {
 
     private fun connect(symbol: String) {
         alertSocket?.cancel()
+
         reconnectRunnable?.let {
             serviceHandler.removeCallbacks(it)
         }
@@ -1458,9 +2364,10 @@ class PriceAlertService : android.app.Service() {
                             .getString("c")
                             .toDouble()
 
-                        val target = prefs
-                            .getString(PREF_TARGET, "")
-                            ?.toDoubleOrNull() ?: return
+                        val target = prefs.getString(
+                            PREF_TARGET,
+                            ""
+                        )?.toDoubleOrNull() ?: return
 
                         if (
                             previousPrice > 0.0 &&
@@ -1469,7 +2376,11 @@ class PriceAlertService : android.app.Service() {
                                 (previousPrice > target && price <= target)
                             )
                         ) {
-                            onTargetCrossed(symbol, price, target)
+                            onTargetCrossed(
+                                symbol,
+                                price,
+                                target
+                            )
                         }
 
                         previousPrice = price
@@ -1511,7 +2422,10 @@ class PriceAlertService : android.app.Service() {
                 }
             }
 
-            serviceHandler.postDelayed(reconnectRunnable!!, 5_000)
+            serviceHandler.postDelayed(
+                reconnectRunnable!!,
+                5_000
+            )
         }
     }
 
@@ -1521,8 +2435,10 @@ class PriceAlertService : android.app.Service() {
         target: Double
     ) {
         val coinName = symbol.removeSuffix("USDT") + "/USDT"
+
         val notificationManager =
-            getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
+            getSystemService(NOTIFICATION_SERVICE)
+                as android.app.NotificationManager
 
         notificationManager.notify(
             NOTIFICATION_ID,
@@ -1532,109 +2448,97 @@ class PriceAlertService : android.app.Service() {
         )
 
         if (prefs.getBoolean(PREF_SOUND, true)) {
-            playThreeBeeps()
+            playThreeSystemSounds()
         }
     }
 
-    // Формирует звонкий высокий сигнал с регулируемой громкостью.
-    // Три сигнала начинаются с интервалом ровно в одну секунду.
-    private fun playThreeBeeps() {
-        val volume = prefs.getInt(PREF_VOLUME, 90).coerceIn(0, 100)
+    /**
+     * Воспроизводит выбранный системный звук три раза.
+     * Начало каждого сигнала отделено одной секундой.
+     */
+    private fun playThreeSystemSounds() {
+        val volume = prefs.getInt(
+            PREF_VOLUME,
+            90
+        ).coerceIn(0, 100)
+
         if (volume <= 0) return
 
-        val sampleRate = 44_100
-        val durationMs = 350
-        val sampleCount = sampleRate * durationMs / 1_000
-        val samples = ShortArray(sampleCount)
+        val savedUri = prefs.getString(
+            PREF_SOUND_URI,
+            null
+        )
 
-        // Два высоких тона вместе дают более звонкое электронное звучание.
-        val frequency1 = 2_600.0
-        val frequency2 = 3_900.0
-        val fadeSamples = sampleRate / 100 // Плавное начало и окончание: 10 мс.
+        // Пользователь выбрал режим «Без звука».
+        if (savedUri == "silent") return
 
-        for (i in samples.indices) {
-            val time = i.toDouble() / sampleRate
+        val soundUri = try {
+            if (savedUri.isNullOrBlank()) {
+                RingtoneManager.getDefaultUri(
+                    RingtoneManager.TYPE_NOTIFICATION
+                )
+            } else {
+                Uri.parse(savedUri)
+            }
+        } catch (_: Exception) {
+            RingtoneManager.getDefaultUri(
+                RingtoneManager.TYPE_NOTIFICATION
+            )
+        } ?: return
 
-            var envelope = 1.0
-            if (i < fadeSamples) {
-                envelope = i.toDouble() / fadeSamples
-            } else if (i >= sampleCount - fadeSamples) {
-                envelope = (sampleCount - i).toDouble() / fadeSamples
+        for (number in 0..2) {
+            serviceHandler.postDelayed({
+                playOneSystemSound(soundUri, volume)
+            }, number * 1_000L)
+        }
+    }
+
+    private fun playOneSystemSound(
+        uri: Uri,
+        volume: Int
+    ) {
+        if (volume <= 0) return
+
+        try {
+            val ringtone = RingtoneManager.getRingtone(
+                this,
+                uri
+            ) ?: return
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                ringtone.volume = volume / 100f
             }
 
-            val wave =
-                0.72 * sin(2.0 * Math.PI * frequency1 * time) +
-                0.28 * sin(2.0 * Math.PI * frequency2 * time)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                ringtone.audioAttributes =
+                    AudioAttributes.Builder()
+                        .setUsage(
+                            AudioAttributes.USAGE_NOTIFICATION
+                        )
+                        .setContentType(
+                            AudioAttributes.CONTENT_TYPE_SONIFICATION
+                        )
+                        .build()
+            }
 
-            val amplitude = (wave * envelope * 0.95 * Short.MAX_VALUE)
-                .toInt()
-                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            activeRingtones.add(ringtone)
 
-            samples[i] = amplitude.toShort()
-        }
+            ringtone.play()
 
-        fun playOneBeep() {
-            var track: android.media.AudioTrack? = null
-
-            try {
-                val attributes = android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_ALARM)
-                    .setContentType(
-                        android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION
-                    )
-                    .build()
-
-                val format = android.media.AudioFormat.Builder()
-                    .setSampleRate(sampleRate)
-                    .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
-                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-
-                track = android.media.AudioTrack.Builder()
-                    .setAudioAttributes(attributes)
-                    .setAudioFormat(format)
-                    .setBufferSizeInBytes(samples.size * 2)
-                    .setTransferMode(android.media.AudioTrack.MODE_STATIC)
-                    .build()
-
-                track.write(samples, 0, samples.size)
-
-                // 0% — без звука, 100% — полная программная громкость.
-                track.setVolume(volume / 100f)
-                track.play()
-
-                val playingTrack = track
-                serviceHandler.postDelayed({
-                    try {
-                        if (playingTrack.playState == android.media.AudioTrack.PLAYSTATE_PLAYING) {
-                            playingTrack.stop()
-                        }
-                    } catch (_: Exception) {
-                    }
-
-                    try {
-                        playingTrack.release()
-                    } catch (_: Exception) {
-                    }
-                }, 500)
-
-            } catch (_: Exception) {
+            // Останавливаем проигрывание, если звук длиннее секунды.
+            serviceHandler.postDelayed({
                 try {
-                    track?.release()
+                    if (ringtone.isPlaying) {
+                        ringtone.stop()
+                    }
                 } catch (_: Exception) {
                 }
-            }
+
+                activeRingtones.remove(ringtone)
+            }, 900L)
+
+        } catch (_: Exception) {
         }
-
-        playOneBeep()
-
-        serviceHandler.postDelayed({
-            playOneBeep()
-        }, 1_000)
-
-        serviceHandler.postDelayed({
-            playOneBeep()
-        }, 2_000)
     }
 
     private fun format(value: Double): String =
@@ -1661,16 +2565,22 @@ class PriceAlertService : android.app.Service() {
     private fun buildNotification(
         message: String
     ): android.app.Notification {
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            android.app.Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            android.app.Notification.Builder(this)
-        }
+        val builder =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                android.app.Notification.Builder(
+                    this,
+                    CHANNEL_ID
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                android.app.Notification.Builder(this)
+            }
 
         return builder
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("BTC Monitor — ценовое оповещение")
+            .setContentTitle(
+                "BTC Monitor — ценовое оповещение"
+            )
             .setContentText(message)
             .setOngoing(true)
             .build()
@@ -1681,7 +2591,19 @@ class PriceAlertService : android.app.Service() {
             serviceHandler.removeCallbacks(it)
         }
 
+        serviceHandler.removeCallbacksAndMessages(null)
+
+        activeRingtones.forEach {
+            try {
+                if (it.isPlaying) it.stop()
+            } catch (_: Exception) {
+            }
+        }
+
+        activeRingtones.clear()
+
         alertSocket?.cancel()
+
         httpClient.dispatcher.cancelAll()
         httpClient.connectionPool.evictAll()
         httpClient.dispatcher.executorService.shutdown()
@@ -1697,6 +2619,7 @@ class PriceAlertService : android.app.Service() {
         const val PREF_TARGET = "price_alert_target"
         const val PREF_SOUND = "price_alert_sound"
         const val PREF_VOLUME = "price_alert_volume"
+        const val PREF_SOUND_URI = "price_alert_sound_uri"
 
         private const val CHANNEL_ID = "btc_price_alert_channel"
         private const val NOTIFICATION_ID = 7314
