@@ -1818,7 +1818,10 @@ class MainActivity : Activity() {
     ): List<HybridLevelInfo> {
         val candidates = mutableListOf<HybridLevelCandidate>()
         val history = levelCandles.toList()
-        val mergeTolerance = 0.0015 // 0.15%
+        // Допуск сопоставления графика со стаканом — 0.25%.
+        // Ищем ближайшую зону среди ВСЕХ кандидатов, а не только последнюю:
+        // технические swing-точки и кластеры стакана поступают в разном порядке.
+        val mergeTolerance = 0.0025
 
         fun addCandidate(
             candidatePrice: Double,
@@ -1829,19 +1832,26 @@ class MainActivity : Activity() {
             liquidity: Boolean = false
         ) {
             if (!candidatePrice.isFinite() || candidatePrice <= 0.0) return
-            val last = candidates.lastOrNull {
-                kotlin.math.abs(it.price - candidatePrice) / candidatePrice <= mergeTolerance
-            }
-            if (last != null) {
-                val oldWeight = last.score.coerceAtLeast(0.1)
+
+            val matching = candidates
+                .filter {
+                    kotlin.math.abs(it.price - candidatePrice) / candidatePrice <= mergeTolerance
+                }
+                .minByOrNull {
+                    kotlin.math.abs(it.price - candidatePrice) / candidatePrice
+                }
+
+            if (matching != null) {
+                val oldWeight = matching.score.coerceAtLeast(0.1)
                 val newWeight = score.coerceAtLeast(0.1)
-                last.price = (last.price * oldWeight + candidatePrice * newWeight) /
+                matching.price =
+                    (matching.price * oldWeight + candidatePrice * newWeight) /
                     (oldWeight + newWeight)
-                last.score += score
-                last.totalUsd += usd
-                last.touches += touches
-                last.hasTechnical = last.hasTechnical || technical
-                last.hasLiquidity = last.hasLiquidity || liquidity
+                matching.score += score
+                matching.totalUsd += usd
+                matching.touches += touches
+                matching.hasTechnical = matching.hasTechnical || technical
+                matching.hasLiquidity = matching.hasLiquidity || liquidity
             } else {
                 candidates.add(
                     HybridLevelCandidate(
@@ -2050,7 +2060,8 @@ class MainActivity : Activity() {
         diagnosticsTextView.text = buildString {
             append(status)
             append("Источник стаканов: объединённые BUY/SELL-кластеры\n")
-            append("Подтверждение двух источников отмечено как «ГРАФИК + СТАКАН»\n\n")
+            append("Источник каждого уровня указан отдельно: ГРАФИК, СТАКАН или ГРАФИК + СТАКАН\n")
+            append("Совпадение источников: допуск 0.25% по цене\n\n")
             append(line("S1", supports.getOrNull(0))).append('\n')
             append(line("S2", supports.getOrNull(1))).append('\n')
             append(line("S3", supports.getOrNull(2))).append('\n')
