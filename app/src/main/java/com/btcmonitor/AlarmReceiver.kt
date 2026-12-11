@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -163,6 +164,12 @@ class AlarmReceiver : BroadcastReceiver() {
             .setContentIntent(openApp)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setSound(
+                RingtoneManager.getDefaultUri(
+                    RingtoneManager.TYPE_NOTIFICATION
+                )
+            )
             .build()
 
         try {
@@ -192,8 +199,14 @@ class AlarmReceiver : BroadcastReceiver() {
                     RingtoneManager.getDefaultUri(
                         RingtoneManager.TYPE_NOTIFICATION
                     ),
-                    null
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
                 )
+                enableVibration(true)
+                lockscreenVisibility =
+                    android.app.Notification.VISIBILITY_PUBLIC
             }
 
             val silentChannel = NotificationChannel(
@@ -214,7 +227,7 @@ class AlarmReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        private const val CHANNEL_SOUND = "btc_price_sound"
-        private const val CHANNEL_SILENT = "btc_price_silent"
+        private const val CHANNEL_SOUND = "btc_price_sound_v2"
+        private const val CHANNEL_SILENT = "btc_price_silent_v2"
     }
 }
