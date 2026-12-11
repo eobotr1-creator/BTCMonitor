@@ -1735,7 +1735,6 @@ class MainActivity : Activity() {
                     r3 = resistances.getOrNull(2)?.price
                 )
             )
-            updateHybridDiagnostics(supports, resistances, historyReady = levelCandles.size >= 7)
         } catch (_: Exception) {
             // Ошибка отдельного обновления не должна останавливать график.
         }
@@ -1963,55 +1962,6 @@ class MainActivity : Activity() {
                     strengthPercent = (100.0 * (1.0 - Math.exp(-candidate.score / 34.0)) + candidate.timeframes.size * 3.0).toInt().coerceIn(1, 99)
                 )
             }
-    }
-
-    private fun updateHybridDiagnostics(
-        supports: List<HybridLevelInfo>,
-        resistances: List<HybridLevelInfo>,
-        historyReady: Boolean
-    ) {
-        if (!::diagnosticsTextView.isInitialized) return
-
-        fun money(value: Double): String = when {
-            value >= 1_000_000.0 -> String.format(Locale.US, "$%.2fM", value / 1_000_000.0)
-            value >= 1_000.0 -> String.format(Locale.US, "$%.0fK", value / 1_000.0)
-            value > 0.0 -> String.format(Locale.US, "$%.0f", value)
-            else -> "нет"
-        }
-
-        fun line(name: String, info: HybridLevelInfo?): String {
-            if (info == null) return "$name  — нет подходящей зоны"
-            return String.format(
-                Locale.US,
-                "%s  %s  | %s | касаний: %d | ликвидность: %s | оценка: %.1f",
-                name,
-                formatPrice(info.price),
-                info.source,
-                info.touches,
-                money(info.liquidityUsd),
-                info.score
-            )
-        }
-
-        val status = if (historyReady) {
-            "Источник графика: Binance 15m (около 48 часов)\n"
-        } else {
-            "Источник графика: ожидание истории 15m\n"
-        }
-        diagnosticsTextView.text = buildString {
-            append(status)
-            append("Источник стаканов: объединённые BUY/SELL-кластеры\n")
-            append("Источник каждого уровня указан отдельно: ГРАФИК, СТАКАН или ГРАФИК + СТАКАН\n")
-            append("Совпадение источников: допуск 0.25% по цене\n")
-            append(liquidityFeedDiagnostics).append('\n')
-            append(liquidityVenueDiagnostics).append("\n\n")
-            append(line("S1", supports.getOrNull(0))).append('\n')
-            append(line("S2", supports.getOrNull(1))).append('\n')
-            append(line("S3", supports.getOrNull(2))).append('\n')
-            append(line("R1", resistances.getOrNull(0))).append('\n')
-            append(line("R2", resistances.getOrNull(1))).append('\n')
-            append(line("R3", resistances.getOrNull(2)))
-        }
     }
 
     private fun showSupportResistance(
