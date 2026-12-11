@@ -47,6 +47,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 class MainActivity : Activity() {
 
@@ -501,7 +502,7 @@ class MainActivity : Activity() {
         }
         content.addView(soundSwitch)
 
-        // Ползунок громкости звука от 0 до 100 процентов.
+        // Ползунок громкости сохраняет регулировку от 0 до 100 процентов.
         val savedVolume = preferences.getInt(
             PriceAlertService.PREF_VOLUME,
             90
@@ -1535,45 +1536,104 @@ class PriceAlertService : android.app.Service() {
         }
     }
 
-    // Три коротких, более отчётливых сигнала.
-    // Громкость задаётся отдельным ползунком в настройках колокольчика.
+    // Формирует звонкий высокий сигнал с регулируемой громкостью.
+    // Три сигнала начинаются с интервалом ровно в одну секунду.
     private fun playThreeBeeps() {
         val volume = prefs.getInt(PREF_VOLUME, 90).coerceIn(0, 100)
         if (volume <= 0) return
 
-        val tone = try {
-            android.media.ToneGenerator(
-                android.media.AudioManager.STREAM_ALARM,
-                volume
-            )
-        } catch (_: Exception) {
-            return
+        val sampleRate = 44_100
+        val durationMs = 350
+        val sampleCount = sampleRate * durationMs / 1_000
+        val samples = ShortArray(sampleCount)
+
+        // Два высоких тона вместе дают более звонкое электронное звучание.
+        val frequency1 = 2_600.0
+        val frequency2 = 3_900.0
+        val fadeSamples = sampleRate / 100 // Плавное начало и окончание: 10 мс.
+
+        for (i in samples.indices) {
+            val time = i.toDouble() / sampleRate
+
+            var envelope = 1.0
+            if (i < fadeSamples) {
+                envelope = i.toDouble() / fadeSamples
+            } else if (i >= sampleCount - fadeSamples) {
+                envelope = (sampleCount - i).toDouble() / fadeSamples
+            }
+
+            val wave =
+                0.72 * sin(2.0 * Math.PI * frequency1 * time) +
+                0.28 * sin(2.0 * Math.PI * frequency2 * time)
+
+            val amplitude = (wave * envelope * 0.95 * Short.MAX_VALUE)
+                .toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+
+            samples[i] = amplitude.toShort()
         }
 
-        tone.startTone(
-            android.media.ToneGenerator.TONE_PROP_BEEP,
-            250
-        )
+        fun playOneBeep() {
+            var track: android.media.AudioTrack? = null
+
+            try {
+                val attributes = android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                    .setContentType(
+                        android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION
+                    )
+                    .build()
+
+                val format = android.media.AudioFormat.Builder()
+                    .setSampleRate(sampleRate)
+                    .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+
+                track = android.media.AudioTrack.Builder()
+                    .setAudioAttributes(attributes)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(samples.size * 2)
+                    .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                    .build()
+
+                track.write(samples, 0, samples.size)
+
+                // 0% — без звука, 100% — полная программная громкость.
+                track.setVolume(volume / 100f)
+                track.play()
+
+                val playingTrack = track
+                serviceHandler.postDelayed({
+                    try {
+                        if (playingTrack.playState == android.media.AudioTrack.PLAYSTATE_PLAYING) {
+                            playingTrack.stop()
+                        }
+                    } catch (_: Exception) {
+                    }
+
+                    try {
+                        playingTrack.release()
+                    } catch (_: Exception) {
+                    }
+                }, 500)
+
+            } catch (_: Exception) {
+                try {
+                    track?.release()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        playOneBeep()
 
         serviceHandler.postDelayed({
-            tone.startTone(
-                android.media.ToneGenerator.TONE_PROP_BEEP,
-                250
-            )
+            playOneBeep()
         }, 1_000)
 
         serviceHandler.postDelayed({
-            tone.startTone(
-                android.media.ToneGenerator.TONE_PROP_BEEP,
-                250
-            )
-
-            serviceHandler.postDelayed({
-                try {
-                    tone.release()
-                } catch (_: Exception) {
-                }
-            }, 500)
+            playOneBeep()
         }, 2_000)
     }
 
