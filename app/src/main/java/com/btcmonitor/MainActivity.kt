@@ -1464,12 +1464,15 @@ class MainActivity : Activity() {
     }
 
     private data class LiquidityBand(
-        val price: Double,
+        val low: Double,
+        val high: Double,
         val usd: Double
     )
 
     private data class LiquidityCluster(
-        var weightedPrice: Double,
+        var low: Double,
+        var high: Double,
+        var weightedEdge: Double,
         var totalUsd: Double
     )
 
@@ -1602,9 +1605,10 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Преобразует оригинальные ценовые диапазоны ликвидности в шесть
-     * ближайших отображаемых зон. Это агрегация данных движка для UI,
-     * а не встроенные в LiquidityMapperFast уровни S/R.
+     * Преобразует исходные диапазоны оригинального LiquidityMapperFast
+     * в три ближайшие значимые зоны поддержки и сопротивления.
+     * Диапазоны объединяются до отбора уровней: сильные дальние кластеры
+     * больше не вытесняют ближайшие зоны из списка S1-S3 / R1-R3.
      */
     private fun parseLiquidityData(json: String) {
         val price = currentPrice
@@ -1632,14 +1636,18 @@ class MainActivity : Activity() {
                     val low = lows.optDouble(i, Double.NaN)
                     val high = highs.optDouble(i, Double.NaN)
                     val usd = usdValues.optDouble(i, Double.NaN)
-                    if (!low.isFinite() || !high.isFinite() || !usd.isFinite()) continue
-                    if (low <= 0.0 || high <= 0.0 || usd <= 0.0 || high < low) continue
 
-                    val bandPrice = (low + high) / 2.0
-                    if (isBid && bandPrice < price) {
-                        destination.add(LiquidityBand(bandPrice, usd))
-                    } else if (!isBid && bandPrice > price) {
-                        destination.add(LiquidityBand(bandPrice, usd))
+                    if (
+                        !low.isFinite() || !high.isFinite() || !usd.isFinite() ||
+                        low <= 0.0 || high <= 0.0 || usd <= 0.0 || high < low
+                    ) continue
+
+                    // Для поддержки используем верхнюю границу bid-зоны,
+                    // для сопротивления — нижнюю границу ask-зоны.
+                    if (isBid && high < price) {
+                        destination.add(LiquidityBand(low, high, usd))
+                    } else if (!isBid && low > price) {
+                        destination.add(LiquidityBand(low, high, usd))
                     }
                 }
             }
@@ -1650,8 +1658,8 @@ class MainActivity : Activity() {
                 readSide(book.optJSONObject("asks"), asks, false)
             }
 
-            val supports = nearestLiquidityClusters(bids, descending = true)
-            val resistances = nearestLiquidityClusters(asks, descending = false)
+            val supports = nearestLiquidityClusters(bids, price, isBid = true)
+            val resistances = nearestLiquidityClusters(asks, price, isBid = false)
 
             showSupportResistance(
                 PriceLevels(
@@ -1668,44 +1676,76 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Сначала объединяет соседние и перекрывающиеся диапазоны по цене,
+     * суммируя их USD-объём. Затем выбирает ближайшие зоны с достаточным
+     * объёмом; если порог оставляет слишком мало зон, берёт ближайшие
+     * доступные кластеры, чтобы S1-S3 и R1-R3 не пропадали без причины.
+     */
     private fun nearestLiquidityClusters(
         bands: List<LiquidityBand>,
-        descending: Boolean
+        current: Double,
+        isBid: Boolean
     ): List<Double> {
         if (bands.isEmpty()) return emptyList()
 
-        val sorted = if (descending) {
-            bands.sortedByDescending { it.price }
+        val sorted = if (isBid) {
+            bands.sortedBy { it.low }
         } else {
-            bands.sortedBy { it.price }
+            bands.sortedBy { it.low }
         }
 
         val clusters = mutableListOf<LiquidityCluster>()
+
         for (band in sorted) {
             val last = clusters.lastOrNull()
-            if (last != null) {
-                val center = last.weightedPrice
-                val distance = kotlin.math.abs(band.price - center) / center
-                if (distance <= 0.0007) {
-                    val newTotal = last.totalUsd + band.usd
-                    last.weightedPrice =
-                        (last.weightedPrice * last.totalUsd + band.price * band.usd) / newTotal
-                    last.totalUsd = newTotal
-                    continue
-                }
+            val joinsLast = last != null &&
+                band.low <= last.high * (1.0 + 0.0007)
+
+            if (joinsLast && last != null) {
+                val edge = if (isBid) band.high else band.low
+                val newTotal = last.totalUsd + band.usd
+                last.weightedEdge =
+                    (last.weightedEdge * last.totalUsd + edge * band.usd) / newTotal
+                last.totalUsd = newTotal
+                last.low = min(last.low, band.low)
+                last.high = max(last.high, band.high)
+            } else {
+                val edge = if (isBid) band.high else band.low
+                clusters.add(
+                    LiquidityCluster(
+                        low = band.low,
+                        high = band.high,
+                        weightedEdge = edge,
+                        totalUsd = band.usd
+                    )
+                )
             }
-            clusters.add(LiquidityCluster(band.price, band.usd))
         }
 
-        return clusters
-            .sortedByDescending { it.totalUsd }
-            .take(40)
-            .let { selected ->
-                if (descending) selected.sortedByDescending { it.weightedPrice }
-                else selected.sortedBy { it.weightedPrice }
-            }
+        if (clusters.isEmpty()) return emptyList()
+
+        val strongestUsd = clusters.maxOf { it.totalUsd }
+        val significant = clusters.filter {
+            it.totalUsd >= strongestUsd * 0.005
+        }
+
+        val candidates = if (significant.size >= 3) significant else clusters
+        val ordered = if (isBid) {
+            candidates
+                .filter { it.high < current }
+                .sortedByDescending { it.high }
+        } else {
+            candidates
+                .filter { it.low > current }
+                .sortedBy { it.low }
+        }
+
+        return ordered
             .take(3)
-            .map { it.weightedPrice }
+            .map { cluster ->
+                cluster.weightedEdge.coerceIn(cluster.low, cluster.high)
+            }
     }
 
     private fun showSupportResistance(
