@@ -100,6 +100,8 @@ class MainActivity : Activity() {
     private val timeframeCandles = ConcurrentHashMap<String, List<Candle>>()
     @Volatile private var timeframeRequestGeneration = 0
     private val requiredLevelTimeframes = setOf("5m", "15m", "1h", "4h", "1d")
+    // Уровни фиксируются на 15 минут и не следуют за каждой новой ценой.
+    @Volatile private var lastLevelCalculationBucket = -1L
     private val levelStrengths = mutableMapOf<String, Int>()
 
     private val green = Color.rgb(0, 235, 90)
@@ -1200,6 +1202,7 @@ class MainActivity : Activity() {
 
         currentPrice = 0.0
         currentPercent = 0.0
+        lastLevelCalculationBucket = -1L
 
         candles.clear()
 
@@ -1679,10 +1682,9 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Преобразует исходные диапазоны оригинального LiquidityMapperFast
-     * в три ближайшие значимые зоны поддержки и сопротивления.
-     * Диапазоны объединяются до отбора уровней: сильные дальние кластеры
-     * больше не вытесняют ближайшие зоны из списка S1-S3 / R1-R3.
+     * Пересчитывает комбинированные уровни один раз за 15-минутный интервал.
+     * В течение интервала S1-S3 и R1-R3 остаются зафиксированными и не
+     * перемещаются вслед за текущей ценой.
      */
     /**
      * Гибридный расчёт уровней:
@@ -1702,6 +1704,11 @@ class MainActivity : Activity() {
                     "Ожидание свечей: загружено ${timeframeCandles.keys.intersect(requiredLevelTimeframes).size}/5 таймфреймов"
                 return
             }
+            // Один снимок уровней на 15-минутный интервал.
+            // Между пересчётами линии остаются неизменными, даже если цена
+            // растёт, падает или пересекает прежний уровень.
+            val calculationBucket = System.currentTimeMillis() / 900_000L
+            if (calculationBucket == lastLevelCalculationBucket) return
             val books = root.optJSONArray("books") ?: run {
                 liquidityFeedDiagnostics = "Данные стаканов: поле books отсутствует"
                 return
@@ -1771,6 +1778,8 @@ class MainActivity : Activity() {
                     r3 = resistances.getOrNull(2)?.price
                 )
             )
+            // Отмечаем интервал только после успешного расчёта и отображения.
+            lastLevelCalculationBucket = calculationBucket
         } catch (_: Exception) {
             // Ошибка отдельного обновления не должна останавливать график.
         }
