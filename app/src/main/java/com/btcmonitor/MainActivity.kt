@@ -16,6 +16,7 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -2423,6 +2424,7 @@ class PriceAlertService : android.app.Service() {
     private var activeSymbol = ""
 
     private val activeRingtones = mutableListOf<Ringtone>()
+    private var soundWakeLock: PowerManager.WakeLock? = null
 
     private val httpClient = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -2633,6 +2635,23 @@ class PriceAlertService : android.app.Service() {
                 RingtoneManager.TYPE_NOTIFICATION
             )
         } ?: return
+
+        // Коротко удерживаем CPU активным, пока звучат три сигнала,
+        // чтобы экран блокировки и Doze не прерывали воспроизведение.
+        try {
+            val powerManager = getSystemService(POWER_SERVICE) as PowerManager
+            if (soundWakeLock?.isHeld == true) {
+                soundWakeLock?.release()
+            }
+            soundWakeLock = powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "$packageName:priceAlertSound"
+            ).apply {
+                setReferenceCounted(false)
+                acquire(4_000L)
+            }
+        } catch (_: Exception) {
+        }
 
         for (number in 0..2) {
             serviceHandler.postDelayed({
