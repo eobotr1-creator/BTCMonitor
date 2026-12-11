@@ -2589,8 +2589,8 @@ class PriceAlertService : android.app.Service() {
                 as android.app.NotificationManager
 
         notificationManager.notify(
-            NOTIFICATION_ID,
-            buildNotification(
+            ALERT_NOTIFICATION_ID,
+            buildAlertNotification(
                 "$coinName пересёк уровень ${format(target)}. Сейчас: ${format(price)}"
             )
         )
@@ -2694,20 +2694,62 @@ class PriceAlertService : android.app.Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = android.app.NotificationChannel(
+            val manager = getSystemService(NOTIFICATION_SERVICE)
+                as android.app.NotificationManager
+
+            // Тихий постоянный канал foreground-службы.
+            val serviceChannel = android.app.NotificationChannel(
                 CHANNEL_ID,
-                "Ценовое оповещение BTC Monitor",
+                "Работа BTC Monitor в фоне",
                 android.app.NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description =
-                    "Показывает, что приложение отслеживает целевую цену"
+                    "Показывает, что BTC Monitor продолжает отслеживать цену"
+                setSound(null, null)
+                enableVibration(false)
             }
 
-            (
-                getSystemService(NOTIFICATION_SERVICE)
-                    as android.app.NotificationManager
-            ).createNotificationChannel(channel)
+            // Отдельный канал событий пересечения цены.
+            // Сам звук воспроизводится три раза настройкой ценового оповещения.
+            val alertChannel = android.app.NotificationChannel(
+                ALERT_CHANNEL_ID,
+                "Срабатывание ценового оповещения",
+                android.app.NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description =
+                    "Показывает пересечение заданной цены на экране блокировки"
+                setSound(null, null)
+                enableVibration(false)
+                lockscreenVisibility =
+                    android.app.Notification.VISIBILITY_PUBLIC
+            }
+
+            manager.createNotificationChannel(serviceChannel)
+            manager.createNotificationChannel(alertChannel)
         }
+    }
+
+    private fun buildAlertNotification(
+        message: String
+    ): android.app.Notification {
+        val builder =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                android.app.Notification.Builder(
+                    this,
+                    ALERT_CHANNEL_ID
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                android.app.Notification.Builder(this)
+            }
+
+        return builder
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("BTC Monitor — ценовое оповещение")
+            .setContentText(message)
+            .setAutoCancel(true)
+            .setCategory(android.app.Notification.CATEGORY_ALARM)
+            .build()
     }
 
     private fun buildNotification(
@@ -2769,7 +2811,9 @@ class PriceAlertService : android.app.Service() {
         const val PREF_VOLUME = "price_alert_volume"
         const val PREF_SOUND_URI = "price_alert_sound_uri"
 
-        private const val CHANNEL_ID = "btc_price_alert_channel"
+        private const val CHANNEL_ID = "btc_price_service_channel_v2"
+        private const val ALERT_CHANNEL_ID = "btc_price_event_channel_v2"
         private const val NOTIFICATION_ID = 7314
+        private const val ALERT_NOTIFICATION_ID = 7315
     }
 }
