@@ -68,6 +68,9 @@ class MainActivity : Activity() {
     private lateinit var r1View: TextView
     private lateinit var r2View: TextView
     private lateinit var r3View: TextView
+    private lateinit var diagnosticsPanel: LinearLayout
+    private lateinit var diagnosticsTextView: TextView
+    private lateinit var diagnosticsToggle: TextView
 
     private var activePanel = ""
     private var soundNameView: TextView? = null
@@ -500,6 +503,41 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, dp(96), 1f)
         )
 
+        diagnosticsToggle = TextView(this).apply {
+            text = "ДИАГНОСТИКА УРОВНЕЙ  +"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(255, 153, 0))
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setOnClickListener {
+                val expanded = diagnosticsPanel.visibility != View.VISIBLE
+                diagnosticsPanel.visibility = if (expanded) View.VISIBLE else View.GONE
+                text = if (expanded) "ДИАГНОСТИКА УРОВНЕЙ  −" else "ДИАГНОСТИКА УРОВНЕЙ  +"
+            }
+        }
+
+        diagnosticsTextView = TextView(this).apply {
+            text = "Ожидание данных графика и объединённых стаканов…"
+            textSize = 11f
+            setTextColor(Color.LTGRAY)
+            setPadding(dp(10), dp(5), dp(10), dp(8))
+            typeface = Typeface.MONOSPACE
+        }
+
+        diagnosticsPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(17, 17, 17))
+            visibility = View.GONE
+            addView(
+                diagnosticsTextView,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
         root.addView(
             header,
             LinearLayout.LayoutParams(
@@ -546,6 +584,22 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(100)
+            )
+        )
+
+        root.addView(
+            diagnosticsToggle,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(28)
+            )
+        )
+
+        root.addView(
+            diagnosticsPanel,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             )
         )
 
@@ -1720,18 +1774,27 @@ class MainActivity : Activity() {
 
             showSupportResistance(
                 PriceLevels(
-                    s1 = supports.getOrNull(0),
-                    s2 = supports.getOrNull(1),
-                    s3 = supports.getOrNull(2),
-                    r1 = resistances.getOrNull(0),
-                    r2 = resistances.getOrNull(1),
-                    r3 = resistances.getOrNull(2)
+                    s1 = supports.getOrNull(0)?.price,
+                    s2 = supports.getOrNull(1)?.price,
+                    s3 = supports.getOrNull(2)?.price,
+                    r1 = resistances.getOrNull(0)?.price,
+                    r2 = resistances.getOrNull(1)?.price,
+                    r3 = resistances.getOrNull(2)?.price
                 )
             )
+            updateHybridDiagnostics(supports, resistances, historyReady = levelCandles.size >= 7)
         } catch (_: Exception) {
             // Ошибка отдельного обновления не должна останавливать график.
         }
     }
+
+    private data class HybridLevelInfo(
+        val price: Double,
+        val source: String,
+        val touches: Int,
+        val liquidityUsd: Double,
+        val score: Double
+    )
 
     private data class HybridLevelCandidate(
         var price: Double,
@@ -1752,7 +1815,7 @@ class MainActivity : Activity() {
         bands: List<LiquidityBand>,
         isSupport: Boolean,
         current: Double
-    ): List<Double> {
+    ): List<HybridLevelInfo> {
         val candidates = mutableListOf<HybridLevelCandidate>()
         val history = levelCandles.toList()
         val mergeTolerance = 0.0015 // 0.15%
@@ -1935,7 +1998,66 @@ class MainActivity : Activity() {
         return selected
             .sortedBy { kotlin.math.abs(current - it.price) }
             .take(3)
-            .map { it.price }
+            .map { candidate ->
+                HybridLevelInfo(
+                    price = candidate.price,
+                    source = when {
+                        candidate.hasTechnical && candidate.hasLiquidity -> "ГРАФИК + СТАКАН"
+                        candidate.hasTechnical -> "ТОЛЬКО ГРАФИК"
+                        candidate.hasLiquidity -> "ТОЛЬКО СТАКАН"
+                        else -> "НЕТ ДАННЫХ"
+                    },
+                    touches = candidate.touches,
+                    liquidityUsd = candidate.totalUsd,
+                    score = candidate.score
+                )
+            }
+    }
+
+    private fun updateHybridDiagnostics(
+        supports: List<HybridLevelInfo>,
+        resistances: List<HybridLevelInfo>,
+        historyReady: Boolean
+    ) {
+        if (!::diagnosticsTextView.isInitialized) return
+
+        fun money(value: Double): String = when {
+            value >= 1_000_000.0 -> String.format(Locale.US, "$%.2fM", value / 1_000_000.0)
+            value >= 1_000.0 -> String.format(Locale.US, "$%.0fK", value / 1_000.0)
+            value > 0.0 -> String.format(Locale.US, "$%.0f", value)
+            else -> "нет"
+        }
+
+        fun line(name: String, info: HybridLevelInfo?): String {
+            if (info == null) return "$name  — нет подходящей зоны"
+            return String.format(
+                Locale.US,
+                "%s  %s  | %s | касаний: %d | ликвидность: %s | оценка: %.1f",
+                name,
+                formatPrice(info.price),
+                info.source,
+                info.touches,
+                money(info.liquidityUsd),
+                info.score
+            )
+        }
+
+        val status = if (historyReady) {
+            "Источник графика: Binance 15m (около 48 часов)\n"
+        } else {
+            "Источник графика: ожидание истории 15m\n"
+        }
+        diagnosticsTextView.text = buildString {
+            append(status)
+            append("Источник стаканов: объединённые BUY/SELL-кластеры\n")
+            append("Подтверждение двух источников отмечено как «ГРАФИК + СТАКАН»\n\n")
+            append(line("S1", supports.getOrNull(0))).append('\n')
+            append(line("S2", supports.getOrNull(1))).append('\n')
+            append(line("S3", supports.getOrNull(2))).append('\n')
+            append(line("R1", resistances.getOrNull(0))).append('\n')
+            append(line("R2", resistances.getOrNull(1))).append('\n')
+            append(line("R3", resistances.getOrNull(2)))
+        }
     }
 
     private fun showSupportResistance(
