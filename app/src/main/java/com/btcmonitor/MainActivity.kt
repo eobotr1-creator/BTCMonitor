@@ -2447,11 +2447,97 @@ class PriceAlertService : android.app.Service() {
         )
     }
 
+    /**
+     * Samsung может завершить приложение при выборе «Закрыть всё».
+     * Если задача приложения удалена, ставим одноразовый alarm,
+     * который поднимет foreground-службу снова.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+
+        if (prefs.getBoolean(PREF_ENABLED, false)) {
+            scheduleRestartAfterTaskRemoval()
+        }
+    }
+
+    private fun scheduleRestartAfterTaskRemoval() {
+        try {
+            val alarmManager = getSystemService(ALARM_SERVICE) as android.app.AlarmManager
+            val restartIntent = Intent(this, PriceAlertRestartReceiver::class.java).apply {
+                action = ACTION_RESTART_PRICE_ALERT
+            }
+            val pendingIntent = android.app.PendingIntent.getBroadcast(
+                this,
+                RESTART_REQUEST_CODE,
+                restartIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        android.app.PendingIntent.FLAG_IMMUTABLE
+                    } else {
+                        0
+                    }
+            )
+
+            val triggerAt = System.currentTimeMillis() + 60_000L
+
+            if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                alarmManager.canScheduleExactAlarms()
+            ) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    android.app.AlarmManager.RTC_WAKEUP,
+                    triggerAt,
+                    pendingIntent
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(
+                    android.app.AlarmManager.RTC_WAKEUP,
+                    triggerAt,
+                    pendingIntent
+                )
+            } else {
+                alarmManager.set(
+                    android.app.AlarmManager.RTC_WAKEUP,
+                    triggerAt,
+                    pendingIntent
+                )
+            }
+        } catch (_: Exception) {
+            // START_STICKY остаётся дополнительным механизмом восстановления.
+        }
+    }
+
+    private fun cancelScheduledRestart() {
+        try {
+            val restartIntent = Intent(this, PriceAlertRestartReceiver::class.java).apply {
+                action = ACTION_RESTART_PRICE_ALERT
+            }
+            val pendingIntent = android.app.PendingIntent.getBroadcast(
+                this,
+                RESTART_REQUEST_CODE,
+                restartIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        android.app.PendingIntent.FLAG_IMMUTABLE
+                    } else {
+                        0
+                    }
+            )
+            (getSystemService(ALARM_SERVICE) as android.app.AlarmManager)
+                .cancel(pendingIntent)
+            pendingIntent.cancel()
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onStartCommand(
         intent: Intent?,
         flags: Int,
         startId: Int
     ): Int {
+        cancelScheduledRestart()
+
         if (!prefs.getBoolean(PREF_ENABLED, false)) {
             stopSelf()
             return START_NOT_STICKY
@@ -2823,6 +2909,10 @@ class PriceAlertService : android.app.Service() {
     override fun onBind(intent: Intent?) = null
 
     companion object {
+        const val ACTION_RESTART_PRICE_ALERT =
+            "com.btcmonitor.action.RESTART_PRICE_ALERT"
+        private const val RESTART_REQUEST_CODE = 7301
+
         const val PREF_ENABLED = "price_alert_enabled"
         const val PREF_SYMBOL = "price_alert_symbol"
         const val PREF_TARGET = "price_alert_target"
