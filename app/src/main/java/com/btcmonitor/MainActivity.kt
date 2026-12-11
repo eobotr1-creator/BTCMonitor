@@ -90,6 +90,7 @@ class MainActivity : Activity() {
     @Volatile private var connectionGeneration = 0
 
     private val candles = mutableListOf<Candle>()
+    private val levelCandles = mutableListOf<Candle>()
 
     private val green = Color.rgb(0, 235, 90)
     private val red = Color.rgb(255, 35, 45)
@@ -1358,7 +1359,58 @@ class MainActivity : Activity() {
         })
     }
 
+    /**
+     * Отдельная история 15m (192 свечи ≈ 48 часов) для поиска
+     * подтверждённых технических swing-зон. График приложения остаётся 5m.
+     */
+    private fun fetchLevelCandles() {
+        if (selectedSymbol != "BTCUSDT") {
+            levelCandles.clear()
+            return
+        }
+
+        val symbol = selectedSymbol
+        val request = Request.Builder()
+            .url("https://api.binance.com/api/v3/klines?symbol=$symbol&interval=15m&limit=192")
+            .build()
+
+        client.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: java.io.IOException) {}
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    if (!it.isSuccessful) return
+                    try {
+                        val array = JSONArray(it.body?.string() ?: return)
+                        val loaded = mutableListOf<Candle>()
+                        for (i in 0 until array.length()) {
+                            val row = array.getJSONArray(i)
+                            loaded.add(
+                                Candle(
+                                    row.getLong(0),
+                                    row.getString(1).toDouble(),
+                                    row.getString(2).toDouble(),
+                                    row.getString(3).toDouble(),
+                                    row.getString(4).toDouble(),
+                                    row.getString(5).toDouble()
+                                )
+                            )
+                        }
+                        handler.post {
+                            if (!destroyed && selectedSymbol == symbol && loaded.isNotEmpty()) {
+                                levelCandles.clear()
+                                levelCandles.addAll(loaded)
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        })
+    }
+
     private fun fetchCandles() {
+        fetchLevelCandles()
         val symbol = selectedSymbol
 
         val request = Request.Builder()
@@ -1611,6 +1663,12 @@ class MainActivity : Activity() {
      * Диапазоны объединяются до отбора уровней: сильные дальние кластеры
      * больше не вытесняют ближайшие зоны из списка S1-S3 / R1-R3.
      */
+    /**
+     * Гибридный расчёт уровней:
+     * 1) технические swing high/low из 15m свечей за ~48 часов;
+     * 2) реальные кластеры ликвидности из объединённых стаканов LiquidityMapperFast;
+     * 3) объединение близких ценовых зон и повышение оценки при совпадении источников.
+     */
     private fun parseLiquidityData(json: String) {
         val price = currentPrice
         if (price <= 0.0 || selectedSymbol != "BTCUSDT") return
@@ -1619,6 +1677,7 @@ class MainActivity : Activity() {
             val root = JSONObject(json)
             if (root.optString("coin") != "BTC") return
             val books = root.optJSONArray("books") ?: return
+
             val bids = mutableListOf<LiquidityBand>()
             val asks = mutableListOf<LiquidityBand>()
 
@@ -1637,14 +1696,11 @@ class MainActivity : Activity() {
                     val low = lows.optDouble(i, Double.NaN)
                     val high = highs.optDouble(i, Double.NaN)
                     val usd = usdValues.optDouble(i, Double.NaN)
-
                     if (
                         !low.isFinite() || !high.isFinite() || !usd.isFinite() ||
                         low <= 0.0 || high <= 0.0 || usd <= 0.0 || high < low
                     ) continue
 
-                    // Для поддержки используем верхнюю границу bid-зоны,
-                    // для сопротивления — нижнюю границу ask-зоны.
                     if (isBid && high < price) {
                         destination.add(LiquidityBand(low, high, usd))
                     } else if (!isBid && low > price) {
@@ -1659,8 +1715,8 @@ class MainActivity : Activity() {
                 readSide(book.optJSONObject("asks"), asks, false)
             }
 
-            val supports = nearestLiquidityClusters(bids, price, isBid = true)
-            val resistances = nearestLiquidityClusters(asks, price, isBid = false)
+            val supports = buildHybridLevels(bids, isSupport = true, current = price)
+            val resistances = buildHybridLevels(asks, isSupport = false, current = price)
 
             showSupportResistance(
                 PriceLevels(
@@ -1677,34 +1733,126 @@ class MainActivity : Activity() {
         }
     }
 
-    /**
-     * Сначала объединяет соседние и перекрывающиеся диапазоны по цене,
-     * суммируя их USD-объём. Затем выбирает ближайшие зоны с достаточным
-     * объёмом; если порог оставляет слишком мало зон, берёт ближайшие
-     * доступные кластеры, чтобы S1-S3 и R1-R3 не пропадали без причины.
-     */
-    private fun nearestLiquidityClusters(
-        bands: List<LiquidityBand>,
-        current: Double,
-        isBid: Boolean
-    ): List<Double> {
-        if (bands.isEmpty()) return emptyList()
+    private data class HybridLevelCandidate(
+        var price: Double,
+        var score: Double,
+        var totalUsd: Double = 0.0,
+        var touches: Int = 0,
+        var hasTechnical: Boolean = false,
+        var hasLiquidity: Boolean = false
+    )
 
-        val sorted = if (isBid) {
-            bands.sortedBy { it.low }
-        } else {
-            bands.sortedBy { it.low }
+    /**
+     * Выделяет swing-зоны по локальным экстремумам 15m свечей.
+     * Уровни, рядом с которыми находится крупный кластер стакана,
+     * получают дополнительный вес. Если источники не совпали,
+     * технические и ликвидностные уровни всё равно остаются кандидатами.
+     */
+    private fun buildHybridLevels(
+        bands: List<LiquidityBand>,
+        isSupport: Boolean,
+        current: Double
+    ): List<Double> {
+        val candidates = mutableListOf<HybridLevelCandidate>()
+        val history = levelCandles.toList()
+        val mergeTolerance = 0.0015 // 0.15%
+
+        fun addCandidate(
+            candidatePrice: Double,
+            score: Double,
+            usd: Double = 0.0,
+            touches: Int = 0,
+            technical: Boolean = false,
+            liquidity: Boolean = false
+        ) {
+            if (!candidatePrice.isFinite() || candidatePrice <= 0.0) return
+            val last = candidates.lastOrNull {
+                kotlin.math.abs(it.price - candidatePrice) / candidatePrice <= mergeTolerance
+            }
+            if (last != null) {
+                val oldWeight = last.score.coerceAtLeast(0.1)
+                val newWeight = score.coerceAtLeast(0.1)
+                last.price = (last.price * oldWeight + candidatePrice * newWeight) /
+                    (oldWeight + newWeight)
+                last.score += score
+                last.totalUsd += usd
+                last.touches += touches
+                last.hasTechnical = last.hasTechnical || technical
+                last.hasLiquidity = last.hasLiquidity || liquidity
+            } else {
+                candidates.add(
+                    HybridLevelCandidate(
+                        price = candidatePrice,
+                        score = score,
+                        totalUsd = usd,
+                        touches = touches,
+                        hasTechnical = technical,
+                        hasLiquidity = liquidity
+                    )
+                )
+            }
         }
 
-        val clusters = mutableListOf<LiquidityCluster>()
+        // Техническая часть: локальные экстремумы с подтверждением соседними свечами.
+        if (history.size >= 7) {
+            val lastIndex = history.lastIndex
+            for (i in 2 until lastIndex - 2) {
+                val candle = history[i]
+                val isPivot = if (isSupport) {
+                    candle.low <= history[i - 1].low &&
+                        candle.low <= history[i - 2].low &&
+                        candle.low < history[i + 1].low &&
+                        candle.low < history[i + 2].low
+                } else {
+                    candle.high >= history[i - 1].high &&
+                        candle.high >= history[i - 2].high &&
+                        candle.high > history[i + 1].high &&
+                        candle.high > history[i + 2].high
+                }
+                if (!isPivot) continue
 
-        for (band in sorted) {
-            val last = clusters.lastOrNull()
-            val joinsLast = last != null &&
-                band.low <= last.high * (1.0 + 0.0007)
+                val pivot = if (isSupport) candle.low else candle.high
+                if (isSupport && pivot >= current) continue
+                if (!isSupport && pivot <= current) continue
 
-            if (joinsLast && last != null) {
-                val edge = if (isBid) band.high else band.low
+                val distance = kotlin.math.abs(current - pivot) / current
+                if (distance > 0.08) continue
+
+                // Считаем повторные касания в пределах 0.12% от экстремума.
+                val touches = history.count { bar ->
+                    val test = if (isSupport) bar.low else bar.high
+                    kotlin.math.abs(test - pivot) / pivot <= 0.0012
+                }
+
+                val recency = (i.toDouble() / lastIndex.toDouble()).coerceIn(0.0, 1.0)
+                val reaction = if (isSupport) {
+                    ((history.subList(i, minOf(i + 4, history.size)).maxOfOrNull { it.high }
+                        ?: pivot) - pivot) / pivot
+                } else {
+                    (pivot - (history.subList(i, minOf(i + 4, history.size)).minOfOrNull { it.low }
+                        ?: pivot)) / pivot
+                }.coerceAtLeast(0.0)
+
+                val score = 1.5 + touches * 0.65 +
+                    recency * 0.8 + (reaction * 100.0).coerceAtMost(2.0) * 0.35
+
+                addCandidate(
+                    candidatePrice = pivot,
+                    score = score,
+                    touches = touches,
+                    technical = true
+                )
+            }
+        }
+
+        // Ликвидностная часть: объединяем заявки разных площадок в ценовые зоны.
+        val sortedBands = bands.sortedBy { it.low }
+        val bookClusters = mutableListOf<LiquidityCluster>()
+        for (band in sortedBands) {
+            val last = bookClusters.lastOrNull()
+            val joins = last != null && band.low <= last.high * (1.0 + 0.0007)
+            if (joins && last != null) {
+                val edge = if (isSupport) band.high else band.low
                 val newTotal = last.totalUsd + band.usd
                 last.weightedEdge =
                     (last.weightedEdge * last.totalUsd + edge * band.usd) / newTotal
@@ -1712,41 +1860,82 @@ class MainActivity : Activity() {
                 last.low = min(last.low, band.low)
                 last.high = max(last.high, band.high)
             } else {
-                val edge = if (isBid) band.high else band.low
-                clusters.add(
+                bookClusters.add(
                     LiquidityCluster(
                         low = band.low,
                         high = band.high,
-                        weightedEdge = edge,
+                        weightedEdge = if (isSupport) band.high else band.low,
                         totalUsd = band.usd
                     )
                 )
             }
         }
 
-        if (clusters.isEmpty()) return emptyList()
+        val maxUsd = bookClusters.maxOfOrNull { it.totalUsd } ?: 0.0
+        for (cluster in bookClusters) {
+            val level = cluster.weightedEdge.coerceIn(cluster.low, cluster.high)
+            val onCorrectSide = if (isSupport) level < current else level > current
+            if (!onCorrectSide) continue
+            val distance = kotlin.math.abs(current - level) / current
+            if (distance > 0.08) continue
 
-        val strongestUsd = clusters.maxOf { it.totalUsd }
-        val significant = clusters.filter {
-            it.totalUsd >= strongestUsd * 0.005
+            val relativeStrength = if (maxUsd > 0.0) {
+                (cluster.totalUsd / maxUsd).coerceIn(0.0, 1.0)
+            } else 0.0
+            val liquidityScore = 1.0 + kotlin.math.ln(1.0 + relativeStrength * 20.0)
+            addCandidate(
+                candidatePrice = level,
+                score = liquidityScore,
+                usd = cluster.totalUsd,
+                liquidity = true
+            )
         }
 
-        val candidates = if (significant.size >= 3) significant else clusters
-        val ordered = if (isBid) {
-            candidates
-                .filter { it.high < current }
-                .sortedByDescending { it.high }
-        } else {
-            candidates
-                .filter { it.low > current }
-                .sortedBy { it.low }
-        }
+        if (candidates.isEmpty()) return emptyList()
 
-        return ordered
-            .take(3)
-            .map { cluster ->
-                cluster.weightedEdge.coerceIn(cluster.low, cluster.high)
+        // Подтверждение двумя источниками — отдельный бонус к приоритету.
+        candidates.forEach { candidate ->
+            if (candidate.hasTechnical && candidate.hasLiquidity) {
+                candidate.score += 2.0
             }
+            candidate.score += kotlin.math.ln(1.0 + candidate.touches.toDouble()) * 0.35
+        }
+
+        // S1/R1, S2/R2, S3/R3 — ближайшая, средняя и дальняя зоны.
+        val distanceBands = listOf(
+            0.0 to 0.008,
+            0.008 to 0.025,
+            0.025 to 0.08
+        )
+        val selected = mutableListOf<HybridLevelCandidate>()
+
+        for ((minDistance, maxDistance) in distanceBands) {
+            val inBand = candidates.filter { candidate ->
+                val distance = kotlin.math.abs(current - candidate.price) / current
+                distance >= minDistance && distance < maxDistance &&
+                    selected.none { kotlin.math.abs(it.price - candidate.price) / current < 0.0015 }
+            }
+            val best = inBand.maxByOrNull { it.score }
+            if (best != null) selected.add(best)
+        }
+
+        // Если в одном из диапазонов нет зоны, заполняем ближайшими оставшимися.
+        if (selected.size < 3) {
+            candidates
+                .filter { candidate ->
+                    selected.none {
+                        kotlin.math.abs(it.price - candidate.price) / current < 0.0015
+                    }
+                }
+                .sortedBy { kotlin.math.abs(current - it.price) }
+                .take(3 - selected.size)
+                .forEach { selected.add(it) }
+        }
+
+        return selected
+            .sortedBy { kotlin.math.abs(current - it.price) }
+            .take(3)
+            .map { it.price }
     }
 
     private fun showSupportResistance(
