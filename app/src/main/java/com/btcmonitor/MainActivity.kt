@@ -80,6 +80,8 @@ class MainActivity : Activity() {
     @Volatile private var liquidityPageReady = false
     @Volatile private var liquidityStarted = false
     private var liquidityErrorShown = false
+    @Volatile private var liquidityFeedDiagnostics = "Ожидание данных стаканов"
+    @Volatile private var liquidityVenueDiagnostics = "Статус бирж: ожидание"
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -1628,7 +1630,20 @@ class MainActivity : Activity() {
 
                 @JavascriptInterface
                 fun onLiquidityStatus(json: String) {
-                    // Статус обновляется движком; частые события не показываем Toast.
+                    try {
+                        val rows = JSONArray(json)
+                        val summary = (0 until rows.length()).mapNotNull { i ->
+                            val row = rows.optJSONObject(i) ?: return@mapNotNull null
+                            val name = row.optString("name", row.optString("id"))
+                            val state = row.optString("state", "unknown")
+                            val detail = row.optString("detail")
+                            "$name: $state" + if (detail.isNotBlank()) " ($detail)" else ""
+                        }
+                        liquidityVenueDiagnostics = "Статус бирж: " +
+                            if (summary.isEmpty()) "нет статусов" else summary.joinToString("; ")
+                    } catch (_: Exception) {
+                        liquidityVenueDiagnostics = "Статус бирж: ошибка чтения"
+                    }
                 }
 
                 @JavascriptInterface
@@ -1730,10 +1745,17 @@ class MainActivity : Activity() {
         try {
             val root = JSONObject(json)
             if (root.optString("coin") != "BTC") return
-            val books = root.optJSONArray("books") ?: return
+            val books = root.optJSONArray("books") ?: run {
+                liquidityFeedDiagnostics = "Данные стаканов: поле books отсутствует"
+                return
+            }
 
             val bids = mutableListOf<LiquidityBand>()
             val asks = mutableListOf<LiquidityBand>()
+            var rawBidLevels = 0
+            var rawAskLevels = 0
+            var acceptedBidLevels = 0
+            var acceptedAskLevels = 0
 
             fun readSide(
                 side: JSONObject?,
@@ -1745,6 +1767,7 @@ class MainActivity : Activity() {
                 val highs = side.optJSONArray("hi") ?: return
                 val usdValues = side.optJSONArray("usd") ?: return
                 val count = minOf(lows.length(), highs.length(), usdValues.length())
+                if (isBid) rawBidLevels += count else rawAskLevels += count
 
                 for (i in 0 until count) {
                     val low = lows.optDouble(i, Double.NaN)
@@ -1757,8 +1780,10 @@ class MainActivity : Activity() {
 
                     if (isBid && high < price) {
                         destination.add(LiquidityBand(low, high, usd))
+                        acceptedBidLevels++
                     } else if (!isBid && low > price) {
                         destination.add(LiquidityBand(low, high, usd))
+                        acceptedAskLevels++
                     }
                 }
             }
@@ -1768,6 +1793,10 @@ class MainActivity : Activity() {
                 readSide(book.optJSONObject("bids"), bids, true)
                 readSide(book.optJSONObject("asks"), asks, false)
             }
+
+            liquidityFeedDiagnostics =
+                "Поток стаканов: книг ${books.length()} | BUY уровней $rawBidLevels (ниже цены: $acceptedBidLevels) | " +
+                "SELL уровней $rawAskLevels (выше цены: $acceptedAskLevels)"
 
             val supports = buildHybridLevels(bids, isSupport = true, current = price)
             val resistances = buildHybridLevels(asks, isSupport = false, current = price)
@@ -2061,7 +2090,9 @@ class MainActivity : Activity() {
             append(status)
             append("Источник стаканов: объединённые BUY/SELL-кластеры\n")
             append("Источник каждого уровня указан отдельно: ГРАФИК, СТАКАН или ГРАФИК + СТАКАН\n")
-            append("Совпадение источников: допуск 0.25% по цене\n\n")
+            append("Совпадение источников: допуск 0.25% по цене\n")
+            append(liquidityFeedDiagnostics).append('\n')
+            append(liquidityVenueDiagnostics).append("\n\n")
             append(line("S1", supports.getOrNull(0))).append('\n')
             append(line("S2", supports.getOrNull(1))).append('\n')
             append(line("S3", supports.getOrNull(2))).append('\n')
