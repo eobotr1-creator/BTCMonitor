@@ -41,6 +41,10 @@ class AlarmReceiver : BroadcastReceiver() {
                     "BTCUSDT"
                 ) ?: "BTCUSDT"
 
+                if (!symbol.matches(Regex("[A-Z0-9]{5,15}"))) {
+                    return@Thread
+                }
+
                 val pairName = when (symbol) {
                     "BTCUSDT" -> "BTC/USDT"
                     "ETHUSDT" -> "ETH/USDT"
@@ -50,7 +54,7 @@ class AlarmReceiver : BroadcastReceiver() {
                     "DOGEUSDT" -> "DOGE/USDT"
                     "ADAUSDT" -> "ADA/USDT"
                     "LTCUSDT" -> "LTC/USDT"
-                    else -> "BTC/USDT"
+                    else -> symbol
                 }
 
                 val client = OkHttpClient.Builder()
@@ -77,8 +81,6 @@ class AlarmReceiver : BroadcastReceiver() {
                         "BTCUSDT"
                     ) ?: "BTCUSDT"
 
-                    // Не отправляем цену старой пары,
-                    // если пользователь уже переключился.
                     if (currentSymbol == symbol) {
                         showNotification(
                             context,
@@ -90,7 +92,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 }
 
             } catch (_: Exception) {
-                // При ошибке сети уведомление не отправляется.
+                // При ошибке сети уведомление пропускается.
             } finally {
                 val prefs = context.getSharedPreferences(
                     "btc_settings",
