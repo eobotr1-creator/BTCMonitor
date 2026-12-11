@@ -11,17 +11,22 @@ import android.os.Build
 object AlarmScheduler {
 
     fun schedule(context: Context, minutes: Int) {
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val pendingIntent = pendingIntent(context, minutes)
+        val alarmManager =
+            context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+
+        val alarmIntent = createPendingIntent(context, minutes)
         val triggerAt = System.currentTimeMillis() + minutes * 60_000L
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        // Если Android 12+ не разрешает точные будильники,
+        // используем разрешённый неточный вариант.
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             !alarmManager.canScheduleExactAlarms()
         ) {
             alarmManager.setAndAllowWhileIdle(
                 AlarmManager.RTC_WAKEUP,
                 triggerAt,
-                pendingIntent
+                alarmIntent
             )
             return
         }
@@ -31,32 +36,39 @@ object AlarmScheduler {
                 alarmManager.setExactAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP,
                     triggerAt,
-                    pendingIntent
+                    alarmIntent
                 )
             } else {
                 alarmManager.setExact(
                     AlarmManager.RTC_WAKEUP,
                     triggerAt,
-                    pendingIntent
+                    alarmIntent
                 )
             }
         } catch (_: SecurityException) {
             alarmManager.setAndAllowWhileIdle(
                 AlarmManager.RTC_WAKEUP,
                 triggerAt,
-                pendingIntent
+                alarmIntent
             )
         }
     }
 
     fun cancel(context: Context, minutes: Int) {
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val pendingIntent = pendingIntent(context, minutes)
-        alarmManager.cancel(pendingIntent)
-        pendingIntent.cancel()
+        val alarmManager =
+            context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+
+        val alarmIntent = createPendingIntent(context, minutes)
+
+        alarmManager.cancel(alarmIntent)
+        alarmIntent.cancel()
     }
 
-    private fun pendingIntent(context: Context, minutes: Int): PendingIntent {
+    private fun createPendingIntent(
+        context: Context,
+        minutes: Int
+    ): PendingIntent {
+
         val intent = Intent(context, AlarmReceiver::class.java).apply {
             action = "com.btcmonitor.PRICE_ALARM_$minutes"
             data = Uri.parse("btcmonitor://alarm/$minutes")
@@ -67,7 +79,8 @@ object AlarmScheduler {
             context,
             minutes,
             intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
         )
     }
 
