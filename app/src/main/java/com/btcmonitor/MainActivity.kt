@@ -1219,6 +1219,9 @@ class MainActivity : Activity() {
         setLevelText(r1View, "R1", null, green)
         setLevelText(r2View, "R2", null, green)
         setLevelText(r3View, "R3", null, green)
+        levelStrengths.clear()
+        strengthBars.values.forEach { it.progress = 0 }
+        strengthLabels.values.forEach { it.text = "—" }
 
         fetchLatestPrice()
         fetchCandles()
@@ -1338,47 +1341,49 @@ class MainActivity : Activity() {
     private fun fetchLevelCandles() {
         if (selectedSymbol != "BTCUSDT") {
             levelCandles.clear()
+            timeframeCandles.clear()
             return
         }
-
         val symbol = selectedSymbol
-        val request = Request.Builder()
-            .url("https://api.binance.com/api/v3/klines?symbol=$symbol&interval=15m&limit=192")
-            .build()
-
-        client.newCall(request).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: java.io.IOException) {}
-
-            override fun onResponse(call: Call, response: Response) {
-                response.use {
-                    if (!it.isSuccessful) return
-                    try {
-                        val array = JSONArray(it.body?.string() ?: return)
-                        val loaded = mutableListOf<Candle>()
-                        for (i in 0 until array.length()) {
-                            val row = array.getJSONArray(i)
-                            loaded.add(
-                                Candle(
+        // Пять независимых историй для подтверждения разворотных зон.
+        val frames = listOf("5m" to 240, "15m" to 192, "1h" to 168, "4h" to 120, "1d" to 90)
+        frames.forEach { (interval, limit) ->
+            val request = Request.Builder()
+                .url("https://api.binance.com/api/v3/klines?symbol=$symbol&interval=$interval&limit=$limit")
+                .build()
+            client.newCall(request).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: java.io.IOException) {}
+                override fun onResponse(call: Call, response: Response) {
+                    response.use {
+                        if (!it.isSuccessful) return
+                        try {
+                            val array = JSONArray(it.body?.string() ?: return)
+                            val loaded = mutableListOf<Candle>()
+                            for (i in 0 until array.length()) {
+                                val row = array.getJSONArray(i)
+                                loaded.add(Candle(
                                     row.getLong(0),
                                     row.getString(1).toDouble(),
                                     row.getString(2).toDouble(),
                                     row.getString(3).toDouble(),
                                     row.getString(4).toDouble(),
                                     row.getString(5).toDouble()
-                                )
-                            )
-                        }
-                        handler.post {
-                            if (!destroyed && selectedSymbol == symbol && loaded.isNotEmpty()) {
-                                levelCandles.clear()
-                                levelCandles.addAll(loaded)
+                                ))
                             }
-                        }
-                    } catch (_: Exception) {
+                            handler.post {
+                                if (!destroyed && selectedSymbol == symbol && loaded.isNotEmpty()) {
+                                    timeframeCandles[interval] = loaded.toList()
+                                    if (interval == "15m") {
+                                        levelCandles.clear()
+                                        levelCandles.addAll(loaded)
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {}
                     }
                 }
-            }
-        })
+            })
+        }
     }
 
     private fun fetchCandles() {
@@ -1717,6 +1722,9 @@ class MainActivity : Activity() {
             val supports = buildHybridLevels(bids, isSupport = true, current = price)
             val resistances = buildHybridLevels(asks, isSupport = false, current = price)
 
+            levelStrengths.clear()
+            supports.forEachIndexed { index, info -> levelStrengths["S${index + 1}"] = info.strengthPercent }
+            resistances.forEachIndexed { index, info -> levelStrengths["R${index + 1}"] = info.strengthPercent }
             showSupportResistance(
                 PriceLevels(
                     s1 = supports.getOrNull(0)?.price,
@@ -1738,7 +1746,8 @@ class MainActivity : Activity() {
         val source: String,
         val touches: Int,
         val liquidityUsd: Double,
-        val score: Double
+        val score: Double,
+        val strengthPercent: Int
     )
 
     private data class HybridLevelCandidate(
@@ -1747,7 +1756,8 @@ class MainActivity : Activity() {
         var totalUsd: Double = 0.0,
         var touches: Int = 0,
         var hasTechnical: Boolean = false,
-        var hasLiquidity: Boolean = false
+        var hasLiquidity: Boolean = false,
+        val timeframes: MutableSet<String> = mutableSetOf()
     )
 
     /**
@@ -1774,7 +1784,8 @@ class MainActivity : Activity() {
             usd: Double = 0.0,
             touches: Int = 0,
             technical: Boolean = false,
-            liquidity: Boolean = false
+            liquidity: Boolean = false,
+            timeframe: String? = null
         ) {
             if (!candidatePrice.isFinite() || candidatePrice <= 0.0) return
 
@@ -1797,6 +1808,7 @@ class MainActivity : Activity() {
                 matching.touches += touches
                 matching.hasTechnical = matching.hasTechnical || technical
                 matching.hasLiquidity = matching.hasLiquidity || liquidity
+                if (timeframe != null) matching.timeframes.add(timeframe)
             } else {
                 candidates.add(
                     HybridLevelCandidate(
@@ -1805,64 +1817,47 @@ class MainActivity : Activity() {
                         totalUsd = usd,
                         touches = touches,
                         hasTechnical = technical,
-                        hasLiquidity = liquidity
+                        hasLiquidity = liquidity,
+                        timeframes = if (timeframe != null) mutableSetOf(timeframe) else mutableSetOf()
                     )
                 )
             }
         }
 
-        // Техническая часть: локальные экстремумы с подтверждением соседними свечами.
-        if (history.size >= 7) {
+        // Swing-развороты ищутся независимо на 5m, 15m, 1h, 4h и 1d.
+        val frameWeights = mapOf("5m" to 0.7, "15m" to 1.0, "1h" to 1.35, "4h" to 1.7, "1d" to 2.0)
+        val histories = timeframeCandles.toMap()
+        for ((timeframe, history) in histories) {
+            if (history.size < 7) continue
+            val weight = frameWeights[timeframe] ?: 1.0
             val lastIndex = history.lastIndex
             for (i in 2 until lastIndex - 2) {
                 val candle = history[i]
-                val isPivot = if (isSupport) {
-                    candle.low <= history[i - 1].low &&
-                        candle.low <= history[i - 2].low &&
-                        candle.low < history[i + 1].low &&
-                        candle.low < history[i + 2].low
+                val pivotFound = if (isSupport) {
+                    candle.low <= history[i - 1].low && candle.low <= history[i - 2].low && candle.low < history[i + 1].low && candle.low < history[i + 2].low
                 } else {
-                    candle.high >= history[i - 1].high &&
-                        candle.high >= history[i - 2].high &&
-                        candle.high > history[i + 1].high &&
-                        candle.high > history[i + 2].high
+                    candle.high >= history[i - 1].high && candle.high >= history[i - 2].high && candle.high > history[i + 1].high && candle.high > history[i + 2].high
                 }
-                if (!isPivot) continue
-
+                if (!pivotFound) continue
                 val pivot = if (isSupport) candle.low else candle.high
                 if (isSupport && pivot >= current) continue
                 if (!isSupport && pivot <= current) continue
-
-                val distance = kotlin.math.abs(current - pivot) / current
-                if (distance > 0.08) continue
-
-                // Считаем повторные касания в пределах 0.12% от экстремума.
+                if (kotlin.math.abs(current - pivot) / current > 0.08) continue
                 val touches = history.count { bar ->
                     val test = if (isSupport) bar.low else bar.high
                     kotlin.math.abs(test - pivot) / pivot <= 0.0012
                 }
-
-                val recency = (i.toDouble() / lastIndex.toDouble()).coerceIn(0.0, 1.0)
-                val reaction = if (isSupport) {
-                    ((history.subList(i, minOf(i + 4, history.size)).maxOfOrNull { it.high }
-                        ?: pivot) - pivot) / pivot
+                val future = history.subList(i + 1, minOf(i + 5, history.size))
+                val reaction = if (future.isEmpty()) 0.0 else if (isSupport) {
+                    ((future.maxOfOrNull { it.high } ?: pivot) - pivot) / pivot
                 } else {
-                    (pivot - (history.subList(i, minOf(i + 4, history.size)).minOfOrNull { it.low }
-                        ?: pivot)) / pivot
+                    (pivot - (future.minOfOrNull { it.low } ?: pivot)) / pivot
                 }.coerceAtLeast(0.0)
-
-                val score = 1.5 + touches * 0.65 +
-                    recency * 0.8 + (reaction * 100.0).coerceAtMost(2.0) * 0.35
-
-                addCandidate(
-                    candidatePrice = pivot,
-                    score = score,
-                    touches = touches,
-                    technical = true
-                )
+                val recency = i.toDouble() / lastIndex.toDouble()
+                val score = weight * (1.5 + touches * 0.55 + recency * 0.7 + (reaction * 100.0).coerceAtMost(2.5) * 0.45)
+                addCandidate(candidatePrice = pivot, score = score, touches = touches, technical = true, timeframe = timeframe)
             }
         }
-
         // Ликвидностная часть: объединяем заявки разных площадок в ценовые зоны.
         val sortedBands = bands.sortedBy { it.low }
         val bookClusters = mutableListOf<LiquidityCluster>()
@@ -1964,7 +1959,8 @@ class MainActivity : Activity() {
                     },
                     touches = candidate.touches,
                     liquidityUsd = candidate.totalUsd,
-                    score = candidate.score
+                    score = candidate.score,
+                    strengthPercent = (100.0 * (1.0 - Math.exp(-candidate.score / 34.0)) + candidate.timeframes.size * 3.0).toInt().coerceIn(1, 99)
                 )
             }
     }
@@ -2030,6 +2026,11 @@ class MainActivity : Activity() {
         setLevelText(r1View, "R1", levels.r1, green)
         setLevelText(r2View, "R2", levels.r2, green)
         setLevelText(r3View, "R3", levels.r3, green)
+        listOf("S1", "S2", "S3", "R1", "R2", "R3").forEach { key ->
+            val value = levelStrengths[key]
+            strengthBars[key]?.progress = value ?: 0
+            strengthLabels[key]?.text = if (value != null) "${value}%" else "—"
+        }
 
         chartView.setLevels(
             levels.s1,
@@ -2250,16 +2251,6 @@ private class CandleChartView(
 
     private val redFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(255, 40, 45)
-        style = Paint.Style.FILL
-    }
-
-    private val volumeGreen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(0, 220, 85)
-        style = Paint.Style.FILL
-    }
-
-    private val volumeRed = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(230, 45, 45)
         style = Paint.Style.FILL
     }
 
@@ -2489,40 +2480,6 @@ private class CandleChartView(
         canvas.drawLine(right, top, right, bottom, borderPaint)
         canvas.drawLine(left, bottom, right, bottom, borderPaint)
 
-        canvas.drawLine(
-            left,
-            volumeTop,
-            right,
-            volumeTop,
-            gridPaint
-        )
-
-        val maxVolume = shown.maxOfOrNull {
-            it.volume
-        }?.coerceAtLeast(0.000001) ?: 1.0
-
-        shown.forEachIndexed { index, candle ->
-            val x = left +
-                (index + 0.5f) * plotWidth / shown.size
-
-            val barHeight =
-                (candle.volume / maxVolume).toFloat() *
-                (volumeHeight - dp(5f))
-
-            val paint = if (candle.close >= candle.open) {
-                volumeGreen
-            } else {
-                volumeRed
-            }
-
-            canvas.drawRect(
-                x - candleWidth / 2f,
-                bottom - barHeight,
-                x + candleWidth / 2f,
-                bottom,
-                paint
-            )
-        }
 
         fun drawLevel(
             value: Double?,
