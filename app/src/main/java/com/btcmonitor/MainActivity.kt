@@ -34,6 +34,7 @@ import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.Switch
@@ -50,6 +51,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
 
@@ -68,9 +70,8 @@ class MainActivity : Activity() {
     private lateinit var r1View: TextView
     private lateinit var r2View: TextView
     private lateinit var r3View: TextView
-    private lateinit var diagnosticsPanel: LinearLayout
-    private lateinit var diagnosticsTextView: TextView
-    private lateinit var diagnosticsToggle: TextView
+    private val strengthBars = mutableMapOf<String, ProgressBar>()
+    private val strengthLabels = mutableMapOf<String, TextView>()
 
     private var activePanel = ""
     private var soundNameView: TextView? = null
@@ -96,6 +97,8 @@ class MainActivity : Activity() {
 
     private val candles = mutableListOf<Candle>()
     private val levelCandles = mutableListOf<Candle>()
+    private val timeframeCandles = ConcurrentHashMap<String, List<Candle>>()
+    private val levelStrengths = mutableMapOf<String, Int>()
 
     private val green = Color.rgb(0, 235, 90)
     private val red = Color.rgb(255, 35, 45)
@@ -447,99 +450,28 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
 
-        fun levelRow(name: String, color: Int) =
-            TextView(this).apply {
-                text = "$name   —"
-                textSize = 15.5f
-                setTextColor(color)
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER_VERTICAL
-                setSingleLine(true)
-                setPadding(dp(5), 0, dp(2), 0)
-            }
-
-        s1View = levelRow("S1", red)
-        s2View = levelRow("S2", red)
-        s3View = levelRow("S3", red)
-
-        r1View = levelRow("R1", green)
-        r2View = levelRow("R2", green)
-        r3View = levelRow("R3", green)
-
-        listOf(s1View, s2View, s3View).forEach {
-            leftLevels.addView(
-                it,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(31)
-                )
-            )
+        fun makeLevelItem(name: String, color: Int): Pair<LinearLayout, TextView> {
+            val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(3), 0, dp(3), 0) }
+            val label = TextView(this).apply { text = "$name   —"; textSize = 14.5f; setTextColor(color); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER_VERTICAL; setSingleLine(true); setPadding(dp(2), 0, 0, 0) }
+            val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progress = 0; progressTintList = android.content.res.ColorStateList.valueOf(color); progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(55, 55, 55)) }
+            val percent = TextView(this).apply { text = "—"; textSize = 8.5f; setTextColor(Color.LTGRAY); gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+            val bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; addView(bar, LinearLayout.LayoutParams(0, dp(5), 1f)); addView(percent, LinearLayout.LayoutParams(dp(34), dp(12))) }
+            container.addView(label, LinearLayout.LayoutParams(-1, dp(18))); container.addView(bottomRow, LinearLayout.LayoutParams(-1, dp(12)))
+            strengthBars[name] = bar; strengthLabels[name] = percent
+            return container to label
         }
-
-        listOf(r1View, r2View, r3View).forEach {
-            rightLevels.addView(
-                it,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(31)
-                )
-            )
-        }
-
-        val separator = View(this).apply {
-            setBackgroundColor(Color.rgb(130, 130, 145))
-        }
-
-        levelsPanel.addView(
-            leftLevels,
-            LinearLayout.LayoutParams(0, dp(96), 1f)
-        )
-
-        levelsPanel.addView(
-            separator,
-            LinearLayout.LayoutParams(dp(1), dp(92))
-        )
-
-        levelsPanel.addView(
-            rightLevels,
-            LinearLayout.LayoutParams(0, dp(96), 1f)
-        )
-
-        diagnosticsToggle = TextView(this).apply {
-            text = "ДИАГНОСТИКА УРОВНЕЙ  +"
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.rgb(255, 153, 0))
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(5), dp(8), dp(5))
-            setOnClickListener {
-                val expanded = diagnosticsPanel.visibility != View.VISIBLE
-                diagnosticsPanel.visibility = if (expanded) View.VISIBLE else View.GONE
-                text = if (expanded) "ДИАГНОСТИКА УРОВНЕЙ  −" else "ДИАГНОСТИКА УРОВНЕЙ  +"
-            }
-        }
-
-        diagnosticsTextView = TextView(this).apply {
-            text = "Ожидание данных графика и объединённых стаканов…"
-            textSize = 11f
-            setTextColor(Color.LTGRAY)
-            setPadding(dp(10), dp(5), dp(10), dp(8))
-            typeface = Typeface.MONOSPACE
-        }
-
-        diagnosticsPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(17, 17, 17))
-            visibility = View.GONE
-            addView(
-                diagnosticsTextView,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                )
-            )
-        }
-
+        val s1Item = makeLevelItem("S1", red); s1View = s1Item.second
+        val s2Item = makeLevelItem("S2", red); s2View = s2Item.second
+        val s3Item = makeLevelItem("S3", red); s3View = s3Item.second
+        val r1Item = makeLevelItem("R1", green); r1View = r1Item.second
+        val r2Item = makeLevelItem("R2", green); r2View = r2Item.second
+        val r3Item = makeLevelItem("R3", green); r3View = r3Item.second
+        listOf(s1Item.first, s2Item.first, s3Item.first).forEach { leftLevels.addView(it, LinearLayout.LayoutParams(-1, dp(31))) }
+        listOf(r1Item.first, r2Item.first, r3Item.first).forEach { rightLevels.addView(it, LinearLayout.LayoutParams(-1, dp(31))) }
+        val separator = View(this).apply { setBackgroundColor(Color.rgb(130, 130, 145)) }
+        levelsPanel.addView(leftLevels, LinearLayout.LayoutParams(0, dp(96), 1f))
+        levelsPanel.addView(separator, LinearLayout.LayoutParams(dp(1), dp(92)))
+        levelsPanel.addView(rightLevels, LinearLayout.LayoutParams(0, dp(96), 1f))
         root.addView(
             header,
             LinearLayout.LayoutParams(
@@ -586,22 +518,6 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(100)
-            )
-        )
-
-        root.addView(
-            diagnosticsToggle,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(28)
-            )
-        )
-
-        root.addView(
-            diagnosticsPanel,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
             )
         )
 
