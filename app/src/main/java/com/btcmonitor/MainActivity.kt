@@ -513,8 +513,9 @@ class MainActivity : Activity() {
                 includeFontPadding = false
                 setPadding(dp(1), 0, dp(2), 0)
             }
-            // Уменьшаем левую колонку, чтобы полосы прогноза начинались ближе к R/S.
-            row.addView(label, LinearLayout.LayoutParams(dp(104), dp(48)))
+            // Компактная колонка цен освобождает максимум места для полос прогноза.
+            // Две цены выводятся вертикально, поэтому ширина 72dp остаётся достаточной.
+            row.addView(label, LinearLayout.LayoutParams(dp(72), dp(48)))
 
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
