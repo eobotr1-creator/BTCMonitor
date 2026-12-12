@@ -243,7 +243,7 @@ class MainActivity : Activity() {
         }
 
         coinIcon = TextView(this).apply {
-            textSize = 42f
+            textSize = 33.6f
             setTextColor(white)
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
@@ -256,7 +256,7 @@ class MainActivity : Activity() {
         }
 
         titleView = TextView(this).apply {
-            textSize = 24f
+            textSize = 19.2f
             setTextColor(white)
             typeface = Typeface.DEFAULT_BOLD
             setSingleLine(true)
@@ -264,7 +264,7 @@ class MainActivity : Activity() {
 
         priceView = TextView(this).apply {
             text = "Загрузка..."
-            textSize = 30f
+            textSize = 24f
             setTextColor(green)
             typeface = Typeface.DEFAULT_BOLD
             setSingleLine(true)
@@ -286,7 +286,7 @@ class MainActivity : Activity() {
         }
 
         selectedPairView = TextView(this).apply {
-            textSize = 13f
+            textSize = 10.4f
             setTextColor(white)
             setSingleLine(true)
             typeface = Typeface.DEFAULT_BOLD
@@ -294,7 +294,7 @@ class MainActivity : Activity() {
 
         val pairArrow = TextView(this).apply {
             text = "▾"
-            textSize = 18f
+            textSize = 14.4f
             setTextColor(Color.rgb(190, 130, 255))
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
@@ -316,7 +316,7 @@ class MainActivity : Activity() {
 
         val gear = TextView(this).apply {
             text = "⚙"
-            textSize = 29f
+            textSize = 23.2f
             setTextColor(white)
             gravity = Gravity.CENTER
 
@@ -334,7 +334,7 @@ class MainActivity : Activity() {
 
         val bell = TextView(this).apply {
             text = "🔔"
-            textSize = 23f
+            textSize = 18.4f
             setTextColor(Color.rgb(230, 180, 55))
             gravity = Gravity.CENTER
 
@@ -351,27 +351,27 @@ class MainActivity : Activity() {
 
         rightButtons.addView(
             gear,
-            LinearLayout.LayoutParams(dp(42), dp(43))
+            LinearLayout.LayoutParams(dp(34), dp(34))
         )
 
         rightButtons.addView(
             bell,
-            LinearLayout.LayoutParams(dp(42), dp(35))
+            LinearLayout.LayoutParams(dp(34), dp(28))
         )
 
         header.addView(
             coinIcon,
-            LinearLayout.LayoutParams(dp(66), dp(66))
+            LinearLayout.LayoutParams(dp(53), dp(53))
         )
 
         header.addView(
             titleColumn,
-            LinearLayout.LayoutParams(0, dp(96), 1f)
+            LinearLayout.LayoutParams(0, dp(77), 1f)
         )
 
         header.addView(
             rightButtons,
-            LinearLayout.LayoutParams(dp(42), dp(84))
+            LinearLayout.LayoutParams(dp(34), dp(67))
         )
 
         updateCurrencyHeader()
@@ -569,7 +569,7 @@ class MainActivity : Activity() {
             header,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(100)
+                dp(80)
             )
         )
 
