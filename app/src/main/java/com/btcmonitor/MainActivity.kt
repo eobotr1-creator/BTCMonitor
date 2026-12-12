@@ -470,7 +470,7 @@ class MainActivity : Activity() {
 
             val label = TextView(this).apply {
                 text = "$name   —"
-                textSize = 12.5f
+                textSize = 15f
                 setTextColor(labelColor)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER_VERTICAL
@@ -602,7 +602,7 @@ class MainActivity : Activity() {
             View(this),
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(4)
+                dp(1)
             )
         )
 
@@ -1513,9 +1513,11 @@ class MainActivity : Activity() {
         fetchLevelCandles()
         val symbol = selectedSymbol
 
+        // Binance отдаёт максимум 1000 свечей за запрос.
+        // Загружаем три последовательных участка истории для 7 суток (2016 свечей по 5m).
         val request = Request.Builder()
             .url(
-                "https://api.binance.com/api/v3/klines?symbol=$symbol&interval=5m&limit=288"
+                "https://api.binance.com/api/v3/klines?symbol=$symbol&interval=5m&limit=1000"
             )
             .build()
 
@@ -1529,19 +1531,12 @@ class MainActivity : Activity() {
                 call: Call,
                 response: Response
             ) {
-                response.use {
-                    if (!it.isSuccessful) return
+                try {
+                    val loaded = mutableListOf<Candle>()
 
-                    try {
-                        val array = JSONArray(
-                            it.body?.string() ?: return
-                        )
-
-                        val loaded = mutableListOf<Candle>()
-
+                    fun appendRows(array: JSONArray) {
                         for (i in 0 until array.length()) {
                             val row = array.getJSONArray(i)
-
                             loaded.add(
                                 Candle(
                                     row.getLong(0),
@@ -1553,22 +1548,54 @@ class MainActivity : Activity() {
                                 )
                             )
                         }
-
-                        handler.post {
-                            if (
-                                !destroyed &&
-                                selectedSymbol == symbol &&
-                                loaded.isNotEmpty()
-                            ) {
-                                candles.clear()
-                                candles.addAll(loaded)
-
-                                chartView.setCandles(candles.toList())
-                                updateLiveCandle()
-                            }
-                        }
-                    } catch (_: Exception) {
                     }
+
+                    response.use {
+                        if (!it.isSuccessful) return
+                        appendRows(JSONArray(it.body?.string() ?: return))
+                    }
+
+                    // Догружаем более старые свечи, пока не наберём 2016.
+                    while (loaded.size < 2016 && loaded.isNotEmpty()) {
+                        val oldestTime = loaded.minOf { candle -> candle.time }
+                        val olderRequest = Request.Builder()
+                            .url(
+                                "https://api.binance.com/api/v3/klines?symbol=$symbol&interval=5m&limit=1000&endTime=${oldestTime - 1L}"
+                            )
+                            .build()
+
+                        val olderResponse = client.newCall(olderRequest).execute()
+                        val olderRows = try {
+                            if (!olderResponse.isSuccessful) JSONArray()
+                            else JSONArray(olderResponse.body?.string() ?: "[]")
+                        } finally {
+                            olderResponse.close()
+                        }
+
+                        if (olderRows.length() == 0) break
+                        val previousSize = loaded.size
+                        appendRows(olderRows)
+                        if (loaded.size == previousSize) break
+                    }
+
+                    val ordered = loaded
+                        .distinctBy { candle -> candle.time }
+                        .sortedBy { candle -> candle.time }
+                        .takeLast(2016)
+
+                    handler.post {
+                        if (
+                            !destroyed &&
+                            selectedSymbol == symbol &&
+                            ordered.isNotEmpty()
+                        ) {
+                            candles.clear()
+                            candles.addAll(ordered)
+                            chartView.setCandles(candles.toList())
+                            updateLiveCandle()
+                        }
+                    }
+                } catch (_: Exception) {
                 }
             }
         })
@@ -1608,7 +1635,7 @@ class MainActivity : Activity() {
             else -> return
         }
 
-        while (candles.size > 288) {
+        while (candles.size > 2016) {
             candles.removeAt(0)
         }
 
@@ -2470,11 +2497,11 @@ private class CandleChartView(
     private var resistance2: Double? = null
     private var resistance3: Double? = null
 
-    // 15 свечей — максимальное приближение; 288 свечей по 5 минут — ровно 24 часа.
+    // 15 свечей — максимальное приближение; 2016 свечей по 5 минут — ровно 7 суток.
     private var visibleCount = 40f
     private var offsetFromLatest = 0f
     private val minVisibleCount = 15f
-    private val maxVisibleCount = 288f
+    private val maxVisibleCount = 2016f
     private val rightCandleGap = 38f
 
     private fun nicePriceStep(rawStep: Double): Double {
