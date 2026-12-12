@@ -368,7 +368,7 @@ class MainActivity : Activity() {
 
         header.addView(
             titleColumn,
-            LinearLayout.LayoutParams(0, dp(77), 1f)
+            LinearLayout.LayoutParams(0, dp(86), 1f)
         )
 
         header.addView(
@@ -455,7 +455,7 @@ class MainActivity : Activity() {
         chartView = CandleChartView(this)
         // Смещаем весь визуальный блок вниз на 5 мм (около 19 dp).
         // Нижний свободный участок уменьшается на ту же величину.
-        chartView.translationY = dp(19).toFloat()
+        // Смещение убрано: верхняя рамка графика начинается сразу под выбором пары.
         // Сжимаем график на 5% сверху, сохраняя нижнюю границу на прежнем месте.
         chartView.post {
             chartView.pivotY = chartView.height.toFloat()
@@ -469,7 +469,7 @@ class MainActivity : Activity() {
             setBackgroundColor(black)
             setPadding(0, dp(2), 0, dp(2))
         }
-        levelsPanel.translationY = dp(19).toFloat()
+        // Таблица остаётся на штатной позиции без вертикального смещения.
 
         fun makeLevelRow(
             name: String,
@@ -583,7 +583,7 @@ class MainActivity : Activity() {
             header,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(80)
+                dp(88)
             )
         )
 
