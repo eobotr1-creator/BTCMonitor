@@ -1494,12 +1494,14 @@ class MainActivity : Activity() {
         timeframeCandles.clear()
         levelCandles.clear()
 
+        // Для ближних уровней оставляем детальные свечи, а для глубоких
+        // загружаем более длинную историю 4h и 1d.
         val frames = listOf(
             "5m" to 240,
             "15m" to 192,
-            "1h" to 168,
-            "4h" to 120,
-            "1d" to 90
+            "1h" to 336,
+            "4h" to 360,
+            "1d" to 365
         )
 
         frames.forEach { (interval, limit) ->
@@ -2059,7 +2061,7 @@ class MainActivity : Activity() {
         // 1. Технические зоны: локальные экстремумы на всех пяти таймфреймах.
         // Глубина поиска определяется фактически загруженной историей,
         // а не искусственным ограничением в 8% от текущей цены.
-        for (timeframe in requiredLevelTimeframes) {
+        for (timeframe in listOf("5m", "15m", "1h", "4h", "1d")) {
             val history = histories[timeframe] ?: continue
             if (history.size < 7) continue
 
@@ -2175,36 +2177,56 @@ class MainActivity : Activity() {
             candidate.score += kotlin.math.ln(1.0 + candidate.touches.toDouble()) * 0.35
         }
 
-        // Никаких фиксированных зон 0.8% / 2.5% / 8% и никакого
-        // добора отсутствующего глубокого уровня ближайшим дубликатом.
-        // S1/S2/S3 и R1/R2/R3 — следующие отдельные подтверждённые зоны
-        // в порядке удаления от текущей цены.
-        return candidates
-            .sortedWith(
-                compareBy<HybridLevelCandidate> { abs(current - it.price) }
-                    .thenByDescending { it.score }
-            )
-            .take(3)
-            .map { candidate ->
-                val timeframeBonus = candidate.timeframes.size * 3.0
-                val strength = (
-                    100.0 * (1.0 - Math.exp(-candidate.score / 34.0)) +
-                        timeframeBonus
-                    ).toInt().coerceIn(1, 99)
+        // Выбираем не три ближайших pivot подряд, а по одному уровню
+        // каждого рыночного масштаба. Кандидат не может занять два ранга.
+        val selected = mutableListOf<HybridLevelCandidate>()
 
-                HybridLevelInfo(
-                    price = candidate.price,
-                    source = when {
-                        candidate.hasTechnical && candidate.hasLiquidity -> "ГРАФИК + СТАКАН"
-                        candidate.hasLiquidity -> "СТАКАНЫ"
-                        else -> "ТОЛЬКО ГРАФИК"
-                    },
-                    touches = candidate.touches,
-                    liquidityUsd = candidate.totalUsd,
-                    score = candidate.score,
-                    strengthPercent = strength
-                )
+        fun chooseTier(
+            allowedFrames: Set<String>,
+            distanceScale: Double,
+            minimumScore: Double
+        ): HybridLevelCandidate? {
+            val pool = candidates.filter { candidate ->
+                candidate !in selected &&
+                    candidate.timeframes.any { it in allowedFrames } &&
+                    candidate.score >= minimumScore
             }
+            return pool.maxByOrNull { candidate ->
+                val distance = abs(current - candidate.price) / current
+                // Близость помогает выбрать актуальную зону, но сильная
+                // историческая зона может выиграть у слабого локального pivot.
+                candidate.score * kotlin.math.exp(-distance / distanceScale)
+            }?.also { selected.add(it) }
+        }
+
+        // S1/R1: локальная структура 5m–1h.
+        chooseTier(setOf("5m", "15m", "1h"), 0.025, 1.8)
+        // S2/R2: среднесрочные swing-зоны 1h–4h.
+        chooseTier(setOf("1h", "4h"), 0.10, 2.5)
+        // S3/R3: глубокие зоны 4h–1d, с приоритетом долгой истории
+        // и межтаймфреймового подтверждения.
+        chooseTier(setOf("4h", "1d"), 0.25, 3.0)
+
+        return selected.map { candidate ->
+            val timeframeBonus = candidate.timeframes.size * 3.0
+            val strength = (
+                100.0 * (1.0 - Math.exp(-candidate.score / 34.0)) +
+                    timeframeBonus
+                ).toInt().coerceIn(1, 99)
+
+            HybridLevelInfo(
+                price = candidate.price,
+                source = when {
+                    candidate.hasTechnical && candidate.hasLiquidity -> "ГРАФИК + СТАКАН"
+                    candidate.hasLiquidity -> "СТАКАНЫ"
+                    else -> "ТОЛЬКО ГРАФИК"
+                },
+                touches = candidate.touches,
+                liquidityUsd = candidate.totalUsd,
+                score = candidate.score,
+                strengthPercent = strength
+            )
+        }
     }
 
     /**
