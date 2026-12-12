@@ -118,7 +118,10 @@ class MainActivity : Activity() {
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
     private val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
     private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа")
-    private val forecastBarsAhead = listOf(3, 12, 48, 288)
+    // Каждый горизонт использует собственный набор свечей Binance:
+    // 1m -> 15m; 5m -> 1h; 15m -> 4h; 1h -> 24h.
+    private val forecastTimeframes = listOf("1m", "5m", "15m", "1h")
+    private val forecastBarsAhead = listOf(15, 12, 16, 24)
 
     private val green = Color.rgb(0, 235, 90)
     private val red = Color.rgb(255, 35, 45)
@@ -1501,6 +1504,8 @@ class MainActivity : Activity() {
         // Для ближних уровней оставляем детальные свечи, а для глубоких
         // загружаем более длинную историю 4h и 1d.
         val frames = listOf(
+            // Отдельная минутная история нужна для независимого прогноза на 15 минут.
+            "1m" to 1000,
             "5m" to 240,
             "15m" to 192,
             "1h" to 336,
@@ -2339,20 +2344,23 @@ class MainActivity : Activity() {
         val price = currentPrice
         if (!level.isFinite() || level <= 0.0 || price <= 0.0) return null
 
-        val history = candles.toList().ifEmpty {
-            timeframeCandles["5m"] ?: return null
+        // Не подменяем отсутствующую историю другим таймфреймом:
+        // иначе горизонты снова начнут считать одно и то же.
+        val timeframe = forecastTimeframes.getOrNull(horizonIndex) ?: return null
+        val history = when (timeframe) {
+            "5m" -> candles.toList()
+            else -> timeframeCandles[timeframe]?.toList() ?: return null
         }
         val barsAhead = forecastBarsAhead.getOrNull(horizonIndex) ?: return null
         if (history.size <= barsAhead + 20) return null
 
         val averageVolume = history.map { it.volume }.filter { it > 0.0 }.average()
+        if (!averageVolume.isFinite() || averageVolume <= 0.0) return null
+
         val effectiveLow = zoneLow?.takeIf { it > 0.0 } ?: level
         val effectiveHigh = zoneHigh?.takeIf { it >= effectiveLow } ?: level
         val zoneWidth = (effectiveHigh - effectiveLow) / level
         val touchTolerance = max(0.0015, zoneWidth * 0.15)
-        // Для каждого исторического касания определяем, какое событие произошло
-        // первым: пробой уровня или отбой от него. Одно лишь направление close
-        // через N свечей больше не считается доказательством пробоя.
         val breakDistance = 0.0015
         val bounceDistance = 0.0030
         var weightedBreaks = 0.0
@@ -2380,8 +2388,7 @@ class MainActivity : Activity() {
                     futureBar.low <= effectiveLow * (1.0 - bounceDistance)
                 }
 
-                // Если оба барьера задеты одной свечой, порядок неизвестен —
-                // такой случай не используем для обучения, чтобы не угадывать.
+                // Не угадываем порядок событий внутри одной свечи.
                 if (broke && bounced) {
                     outcome = null
                     break
@@ -2397,9 +2404,7 @@ class MainActivity : Activity() {
             }
             if (outcome == null) continue
 
-            val volumeWeight = if (averageVolume > 0.0 && touch.volume > 0.0) {
-                (touch.volume / averageVolume).coerceIn(0.5, 2.5)
-            } else 1.0
+            val volumeWeight = (touch.volume / averageVolume).coerceIn(0.5, 2.5)
             val recencyWeight = (0.5 + 0.5 * i.toDouble() / history.lastIndex)
                 .coerceIn(0.5, 1.0)
             val sampleWeight = volumeWeight * recencyWeight
@@ -2409,7 +2414,7 @@ class MainActivity : Activity() {
             samples++
         }
 
-        // При малом числе исторических примеров не выдаём псевдоточную оценку.
+        // Для каждого ТФ требуется собственная достаточная история касаний.
         if (samples < 5 || totalWeight <= 0.0) return null
 
         val observedBreakRate = weightedBreaks / totalWeight * 100.0
@@ -2418,16 +2423,24 @@ class MainActivity : Activity() {
         var probability = strengthPrior * (1.0 - confidence) +
             observedBreakRate * confidence
 
-        // Текущая ликвидность стакана корректирует историческую оценку,
-        // но не подменяет её и используется только пока снимок свежий.
-        val bookPressure = calculateOrderBookBreakPressure(level, isSupport, price)
-        if (bookPressure != null) {
-            val bookEstimate = 50.0 + (bookPressure - 0.5) * 40.0
-            probability = probability * 0.75 + bookEstimate * 0.25
+        // Живой стакан имеет вес только на коротких горизонтах.
+        // Для 4h и 24h направление определяется историей их собственного ТФ.
+        if (horizonIndex <= 1) {
+            val bookPressure = calculateOrderBookBreakPressure(level, isSupport, price)
+            if (bookPressure != null) {
+                val bookEstimate = 50.0 + (bookPressure - 0.5) * 40.0
+                val bookWeight = if (horizonIndex == 0) 0.25 else 0.10
+                probability = probability * (1.0 - bookWeight) + bookEstimate * bookWeight
+            }
         }
 
-        // Краткосрочный импульс: вниз для S и вверх для R.
-        val momentumBars = 12
+        // Импульс считается в свечах соответствующего горизонта.
+        val momentumBars = when (horizonIndex) {
+            0 -> 5   // 5 минут на минутном графике
+            1 -> 6   // 30 минут на 5m
+            2 -> 4   // 1 час на 15m
+            else -> 3 // 3 часа на 1h
+        }
         if (history.size > momentumBars) {
             val reference = history[history.lastIndex - momentumBars].close
             val latest = history.last().close
@@ -2438,9 +2451,14 @@ class MainActivity : Activity() {
             }
         }
 
-        // Чем дальше цена от уровня, тем ближе оценка к нейтральной:
-        // процент относится к реакции при подходе к уровню, а не к движению прямо сейчас.
-        val recent = history.takeLast(48)
+        // Волатильность также берётся из собственного таймфрейма прогноза.
+        val volatilityBars = when (horizonIndex) {
+            0 -> 30
+            1 -> 24
+            2 -> 16
+            else -> 12
+        }
+        val recent = history.takeLast(volatilityBars)
         val recentVolatility = if (recent.size >= 2) {
             recent.zipWithNext().mapNotNull { (a, b) ->
                 if (a.close > 0.0) abs(b.close - a.close) / a.close else null
