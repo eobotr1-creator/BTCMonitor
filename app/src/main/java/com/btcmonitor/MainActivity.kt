@@ -593,22 +593,14 @@ class MainActivity : Activity() {
             )
         )
 
+        // Минимальный зазор под выбором валютной пары.
+        // Освободившееся место переносится вниз, поэтому график и таблица
+        // поднимаются единым блоком без увеличения высоты графика.
         root.addView(
             View(this),
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(16)
-            )
-        )
-
-        // Верхний свободный участок забирает 5% высоты области графика.
-        // Вес графика 0.95 сохраняет его нижнюю границу на прежнем месте.
-        root.addView(
-            View(this),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                0.05f
+                dp(4)
             )
         )
 
@@ -637,12 +629,22 @@ class MainActivity : Activity() {
             )
         )
 
+        // Нижняя пустая область принимает прежний верхний отступ.
+        // График остаётся прежней высоты, нижнее пространство не растягивается.
+        root.addView(
+            View(this),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(12)
+            )
+        )
+
         root.addView(
             View(this),
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
-                0f
+                0.05f
             )
         )
 
