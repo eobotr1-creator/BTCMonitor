@@ -2913,7 +2913,7 @@ private class CandleChartView(
                 if (values.isEmpty()) return false
 
                 val plotLeft = dp(5f)
-                val plotRight = width - dp(70f) - dp(rightCandleGap)
+                val plotRight = width - dp(54f) - dp(rightCandleGap)
                 val plotWidth = plotRight - plotLeft
                 if (plotWidth <= 0f) return false
 
@@ -2965,7 +2965,7 @@ private class CandleChartView(
                 if (scaleDetector.isInProgress) return true
 
                 val plotWidth =
-                    width - dp(70f) - dp(rightCandleGap)
+                    width - dp(54f) - dp(rightCandleGap)
 
                 val step = plotWidth / visibleCount.coerceAtLeast(1f)
 
@@ -3013,7 +3013,7 @@ private class CandleChartView(
         val renderHeight = height.toFloat()
         val left = dp(5f)
         val top = dp(8f)
-        val right = width - dp(70f)
+        val right = width - dp(54f)
         val bottom = renderHeight - dp(35f)
 
         if (right <= left || bottom <= top) return
@@ -3184,11 +3184,11 @@ private class CandleChartView(
 
             val priceText = String.format(
                 Locale.US,
-                "%,.2f",
+                "%,.0f",
                 value
             )
 
-            val tagWidth = dp(62f)
+            val tagWidth = dp(48f)
             val tagHeight = dp(19f)
 
             val priceRect = RectF(
