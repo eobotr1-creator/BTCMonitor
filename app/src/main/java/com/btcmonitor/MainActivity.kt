@@ -52,6 +52,10 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 
@@ -1511,7 +1515,7 @@ class MainActivity : Activity() {
 
         val request = Request.Builder()
             .url(
-                "https://api.binance.com/api/v3/klines?symbol=$symbol&interval=5m&limit=100"
+                "https://api.binance.com/api/v3/klines?symbol=$symbol&interval=5m&limit=288"
             )
             .build()
 
@@ -1604,7 +1608,7 @@ class MainActivity : Activity() {
             else -> return
         }
 
-        while (candles.size > 100) {
+        while (candles.size > 288) {
             candles.removeAt(0)
         }
 
@@ -2394,8 +2398,14 @@ private class CandleChartView(
     private fun dp(v: Float) = v * density
 
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(80, 80, 90)
+        color = Color.rgb(47, 47, 55)
         strokeWidth = dp(0.8f)
+        style = Paint.Style.STROKE
+    }
+
+    private val minorGridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(27, 27, 33)
+        strokeWidth = dp(0.55f)
         style = Paint.Style.STROKE
     }
 
@@ -2460,9 +2470,33 @@ private class CandleChartView(
     private var resistance2: Double? = null
     private var resistance3: Double? = null
 
-    private var visibleCount = 40
+    // 15 свечей — максимальное приближение; 288 свечей по 5 минут — ровно 24 часа.
+    private var visibleCount = 40f
     private var offsetFromLatest = 0f
+    private val minVisibleCount = 15f
+    private val maxVisibleCount = 288f
     private val rightCandleGap = 38f
+
+    private fun nicePriceStep(rawStep: Double): Double {
+        val safeStep = rawStep.coerceAtLeast(0.01)
+        val magnitude = Math.pow(10.0, floor(log10(safeStep)))
+        val normalized = safeStep / magnitude
+        val nice = when {
+            normalized <= 1.0 -> 1.0
+            normalized <= 2.0 -> 2.0
+            normalized <= 5.0 -> 5.0
+            else -> 10.0
+        }
+        return nice * magnitude
+    }
+
+    private fun minimumPriceStep(price: Double): Double = when {
+        price >= 10_000.0 -> 100.0
+        price >= 1_000.0 -> 10.0
+        price >= 100.0 -> 1.0
+        price >= 10.0 -> 0.1
+        else -> 0.01
+    }
 
     fun setLevels(
         s1: Double?,
@@ -2486,10 +2520,8 @@ private class CandleChartView(
     fun setCandles(data: List<Candle>) {
         values = data.toList()
 
-        offsetFromLatest = offsetFromLatest.coerceIn(
-            0f,
-            (values.size - 1).coerceAtLeast(0).toFloat()
-        )
+        val maxOffset = (values.size.toFloat() - visibleCount).coerceAtLeast(0f)
+        offsetFromLatest = offsetFromLatest.coerceIn(0f, maxOffset)
 
         invalidate()
     }
@@ -2500,15 +2532,45 @@ private class CandleChartView(
             override fun onScale(
                 detector: ScaleGestureDetector
             ): Boolean {
-                visibleCount = (
-                    visibleCount / detector.scaleFactor
-                ).toInt().coerceIn(15, 100)
+                if (values.isEmpty()) return false
+
+                val plotLeft = dp(5f)
+                val plotRight = width - dp(78f) - dp(rightCandleGap)
+                val plotWidth = plotRight - plotLeft
+                if (plotWidth <= 0f) return false
+
+                val oldVisible = visibleCount.coerceAtMost(values.size.toFloat())
+                val newVisible = (visibleCount / detector.scaleFactor)
+                    .coerceIn(minVisibleCount, maxVisibleCount)
+                    .coerceAtMost(values.size.toFloat().coerceAtLeast(minVisibleCount))
+
+                if (abs(newVisible - visibleCount) < 0.01f) return true
+
+                // Сохраняем ту же свечу под точкой между пальцами.
+                val focusRatio = (
+                    (detector.focusX - plotLeft) / plotWidth
+                ).coerceIn(0f, 1f)
+
+                val oldEnd = values.size.toFloat() - offsetFromLatest
+                val oldStart = (oldEnd - oldVisible).coerceAtLeast(0f)
+                val anchorIndex = oldStart + focusRatio * oldVisible
+
+                var newStart = anchorIndex - focusRatio * newVisible
+                val maxStart = (values.size.toFloat() - newVisible).coerceAtLeast(0f)
+                newStart = newStart.coerceIn(0f, maxStart)
+
+                visibleCount = newVisible
+                offsetFromLatest = (
+                    values.size.toFloat() - (newStart + newVisible)
+                ).coerceIn(0f, maxStart)
 
                 invalidate()
                 return true
             }
         }
-    )
+    ).apply {
+        isQuickScaleEnabled = false
+    }
 
     private val gestureDetector = GestureDetector(
         context,
@@ -2522,19 +2584,20 @@ private class CandleChartView(
                 distanceX: Float,
                 distanceY: Float
             ): Boolean {
-                val plotWidth =
-                    width - dp(88f) - dp(rightCandleGap)
+                if (scaleDetector.isInProgress) return true
 
-                val step = plotWidth / visibleCount.coerceAtLeast(1)
+                val plotWidth =
+                    width - dp(83f) - dp(rightCandleGap)
+
+                val step = plotWidth / visibleCount.coerceAtLeast(1f)
 
                 if (step > 0f) {
                     offsetFromLatest += distanceX / step
                 }
 
-                offsetFromLatest = offsetFromLatest.coerceIn(
-                    0f,
-                    (values.size - 1).coerceAtLeast(0).toFloat()
-                )
+                val maxOffset =
+                    (values.size.toFloat() - visibleCount).coerceAtLeast(0f)
+                offsetFromLatest = offsetFromLatest.coerceIn(0f, maxOffset)
 
                 invalidate()
                 return true
@@ -2587,11 +2650,13 @@ private class CandleChartView(
             return
         }
 
-        val endIndex = (
-            values.size - offsetFromLatest.toInt()
-        ).coerceIn(1, values.size)
-
-        val startIndex = (endIndex - visibleCount).coerceAtLeast(0)
+        val endFloat = (values.size.toFloat() - offsetFromLatest)
+            .coerceIn(1f, values.size.toFloat())
+        val effectiveVisible = visibleCount.coerceAtMost(values.size.toFloat())
+        val startFloat = (endFloat - effectiveVisible).coerceAtLeast(0f)
+        val startIndex = floor(startFloat).toInt().coerceIn(0, values.lastIndex)
+        val endIndex = ceil(endFloat).toInt()
+            .coerceIn(startIndex + 1, values.size)
 
         val shown = values.subList(startIndex, endIndex)
 
@@ -2622,33 +2687,59 @@ private class CandleChartView(
 
         if (plotWidth <= 0f) return
 
-        val candleWidth = (
-            plotWidth / shown.size * 0.62f
-        ).coerceAtLeast(dp(2f))
+        val candleStep = plotWidth / effectiveVisible.coerceAtLeast(1f)
+        val candleWidth = (candleStep * 0.62f).coerceAtLeast(dp(0.8f))
 
-        for (i in 0..4) {
-            val gridY = plotTop + (priceBottom - plotTop) * i / 4f
+        // При сильном приближении BTC: основные отметки через 100 USDT,
+        // промежуточные линии — через 50 USDT. На дальнем масштабе шаг растёт.
+        val rawMajorStep = totalSpread / 5.0
+        val majorStep = max(
+            nicePriceStep(rawMajorStep),
+            minimumPriceStep(chartMax)
+        )
+        val minorStep = majorStep / 2.0
+
+        var minorIndex = floor(chartMin / minorStep).toLong()
+        val lastMinorIndex = ceil(chartMax / minorStep).toLong()
+        var gridCount = 0
+
+        while (minorIndex <= lastMinorIndex && gridCount < 80) {
+            val priceAtLine = minorIndex.toDouble() * minorStep
+            val gridY = y(priceAtLine)
+            val isMajor = minorIndex % 2L == 0L
 
             canvas.drawLine(
                 left,
                 gridY,
                 right,
                 gridY,
-                gridPaint
+                if (isMajor) gridPaint else minorGridPaint
             )
 
-            val priceAtLine =
-                chartMax - totalSpread * i / 4.0
+            if (isMajor && gridY >= plotTop - dp(2f) &&
+                gridY <= priceBottom + dp(2f)
+            ) {
+                canvas.drawText(
+                    String.format(Locale.US, "%,.0f", priceAtLine),
+                    right + dp(8f),
+                    gridY + dp(4f),
+                    axisPaint
+                )
+            }
 
-            canvas.drawText(
-                String.format(
-                    Locale.US,
-                    "%,.0f",
-                    priceAtLine
-                ),
-                right + dp(8f),
-                gridY + dp(5f),
-                axisPaint
+            minorIndex++
+            gridCount++
+        }
+
+        // Вертикальные деления образуют ровные прямоугольные клетки.
+        for (i in 1..5) {
+            val gridX = left + plotWidth * i / 6f
+            canvas.drawLine(
+                gridX,
+                plotTop,
+                gridX,
+                priceBottom,
+                minorGridPaint
             )
         }
 
@@ -2753,8 +2844,9 @@ private class CandleChartView(
         drawLevel(resistance3, "R3", Color.rgb(0, 105, 40))
 
         shown.forEachIndexed { index, candle ->
+            val absoluteIndex = startIndex + index
             val x = left +
-                (index + 0.5f) * plotWidth / shown.size
+                (absoluteIndex + 0.5f - startFloat) * candleStep
 
             val isGreen = candle.close >= candle.open
 
@@ -2793,14 +2885,14 @@ private class CandleChartView(
         )
 
         for (i in 0..3) {
-            val index = (
-                i * (shown.size - 1) / 3
-            ).coerceIn(0, shown.lastIndex)
+            val targetIndex = (
+                startFloat + effectiveVisible * i / 3f
+            ).toInt().coerceIn(startIndex, endIndex - 1)
 
-            val candle = shown[index]
+            val candle = values[targetIndex]
 
             val x = left +
-                (index + 0.5f) * plotWidth / shown.size
+                (targetIndex + 0.5f - startFloat) * candleStep
 
             canvas.drawText(
                 formatter.format(Date(candle.time)),
