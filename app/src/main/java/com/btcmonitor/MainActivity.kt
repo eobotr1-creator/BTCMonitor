@@ -2523,7 +2523,7 @@ private class CandleChartView(
                 distanceY: Float
             ): Boolean {
                 val plotWidth =
-                    width - dp(88f) - dp(rightCandleGap)
+                    width - dp(88f)
 
                 val step = plotWidth / visibleCount.coerceAtLeast(1)
 
@@ -2597,9 +2597,9 @@ private class CandleChartView(
 
         if (shown.isEmpty()) return
 
-        val volumeHeight = dp(76f)
-        val volumeTop = bottom - volumeHeight
-        val priceBottom = volumeTop - dp(10f)
+        // Свечи заполняют всю внутреннюю площадь жёлтой рамки.
+        val plotTop = top + dp(2f)
+        val priceBottom = bottom - dp(2f)
 
         val minPrice = shown.minOf { it.low }
         val maxPrice = shown.maxOf { it.high }
@@ -2614,10 +2614,10 @@ private class CandleChartView(
         fun y(price: Double): Float {
             return priceBottom -
                 ((price - chartMin) / totalSpread).toFloat() *
-                (priceBottom - top)
+                (priceBottom - plotTop)
         }
 
-        val plotWidth = right - left - dp(rightCandleGap)
+        val plotWidth = right - left
 
         if (plotWidth <= 0f) return
 
@@ -2626,7 +2626,7 @@ private class CandleChartView(
         ).coerceAtLeast(dp(2f))
 
         for (i in 0..4) {
-            val gridY = top + (priceBottom - top) * i / 4f
+            val gridY = plotTop + (priceBottom - plotTop) * i / 4f
 
             canvas.drawLine(
                 left,
