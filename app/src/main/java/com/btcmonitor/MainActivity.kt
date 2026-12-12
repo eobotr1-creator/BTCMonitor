@@ -456,22 +456,25 @@ class MainActivity : Activity() {
             firstScenarioColor: Int,
             secondScenarioColor: Int
         ): Pair<LinearLayout, TextView> {
+            // Название и цена занимают отдельную левую колонку.
+            // Справа пять равных колонок прогноза: процент, полоса, горизонт.
             val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
+                orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(2), 0, dp(2), 0)
             }
 
             val label = TextView(this).apply {
                 text = "$name   —"
-                textSize = 12.5f
+                textSize = 11.5f
                 setTextColor(labelColor)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER_VERTICAL
                 setSingleLine(true)
-                setPadding(dp(1), 0, 0, 0)
+                includeFontPadding = false
+                setPadding(dp(1), 0, dp(3), 0)
             }
-            row.addView(label, LinearLayout.LayoutParams(-1, dp(15)))
+            row.addView(label, LinearLayout.LayoutParams(dp(94), dp(38)))
 
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -489,10 +492,11 @@ class MainActivity : Activity() {
 
                 val percent = TextView(this).apply {
                     text = "—"
-                    textSize = 8.5f
+                    textSize = 8f
                     setTextColor(Color.LTGRAY)
                     gravity = Gravity.CENTER
                     setSingleLine(true)
+                    includeFontPadding = false
                 }
 
                 val bar = ProbabilityBarView(
@@ -503,10 +507,11 @@ class MainActivity : Activity() {
 
                 val time = TextView(this).apply {
                     text = horizon
-                    textSize = 7.5f
+                    textSize = 7f
                     setTextColor(Color.rgb(175, 175, 175))
                     gravity = Gravity.CENTER
                     setSingleLine(true)
+                    includeFontPadding = false
                 }
 
                 column.addView(percent, LinearLayout.LayoutParams(-1, dp(10)))
@@ -514,7 +519,7 @@ class MainActivity : Activity() {
                     bar,
                     LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
-                        dp(4)
+                        dp(5)
                     ).apply {
                         topMargin = dp(1)
                         bottomMargin = dp(1)
@@ -523,13 +528,16 @@ class MainActivity : Activity() {
                 column.addView(time, LinearLayout.LayoutParams(-1, dp(10)))
                 columns.addView(
                     column,
-                    LinearLayout.LayoutParams(0, dp(22), 1f)
+                    LinearLayout.LayoutParams(0, dp(24), 1f)
                 )
                 percentages.add(percent)
                 bars.add(bar)
             }
 
-            row.addView(columns, LinearLayout.LayoutParams(-1, dp(22)))
+            row.addView(
+                columns,
+                LinearLayout.LayoutParams(0, dp(38), 1f)
+            )
             forecastPercentViews[name] = percentages
             forecastBarViews[name] = bars
             return row to label
@@ -573,7 +581,7 @@ class MainActivity : Activity() {
             View(this),
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(18)
+                dp(10)
             )
         )
 
@@ -583,6 +591,14 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 0.8f
+            )
+        )
+
+        root.addView(
+            View(this),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(12)
             )
         )
 
@@ -2345,7 +2361,10 @@ private class ProbabilityBarView(
         val bounds = RectF(0f, 0f, width.toFloat(), height.toFloat())
         canvas.drawRoundRect(bounds, radius, radius, trackPaint)
 
-        val value = probability ?: return
+        // Пока нет проверенной статистики вероятности, показываем
+        // нейтральное цветовое разделение 50/50, а не серую пустую полосу.
+        // Процент остаётся «—», чтобы не выдавать заглушку за прогноз.
+        val value = probability ?: 50f
         val splitX = width * value / 100f
         if (splitX > 0f) {
             canvas.drawRoundRect(
