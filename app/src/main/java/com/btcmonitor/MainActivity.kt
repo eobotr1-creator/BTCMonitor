@@ -2462,6 +2462,7 @@ private class CandleChartView(
 
     private var visibleCount = 40
     private var offsetFromLatest = 0f
+    private val rightCandleGap = 38f
 
     fun setLevels(
         s1: Double?,
@@ -2522,7 +2523,7 @@ private class CandleChartView(
                 distanceY: Float
             ): Boolean {
                 val plotWidth =
-                    width - dp(83f)
+                    width - dp(88f) - dp(rightCandleGap)
 
                 val step = plotWidth / visibleCount.coerceAtLeast(1)
 
@@ -2616,7 +2617,8 @@ private class CandleChartView(
                 (priceBottom - plotTop)
         }
 
-        val plotWidth = right - left
+        // Сохраняем прежний свободный отступ справа от последней свечи.
+        val plotWidth = right - left - dp(rightCandleGap)
 
         if (plotWidth <= 0f) return
 
