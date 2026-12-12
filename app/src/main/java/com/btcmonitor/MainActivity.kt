@@ -109,6 +109,12 @@ class MainActivity : Activity() {
     // Уровни фиксируются на 15 минут и не следуют за каждой новой ценой.
     @Volatile private var lastLevelCalculationBucket = -1L
     private val levelStrengths = mutableMapOf<String, Int>()
+    // Последний набор уровней и свежий снимок объединённых стаканов.
+    private var activePriceLevels = PriceLevels()
+    @Volatile private var latestBidBands: List<LiquidityBand> = emptyList()
+    @Volatile private var latestAskBands: List<LiquidityBand> = emptyList()
+    @Volatile private var latestLiquidityUpdateAt = 0L
+    private var lastProbabilityCalculationAt = 0L
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
     private val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
     private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа")
@@ -1350,6 +1356,11 @@ class MainActivity : Activity() {
         setLevelText(r2View, "R2", null, green)
         setLevelText(r3View, "R3", null, green)
         levelStrengths.clear()
+        activePriceLevels = PriceLevels()
+        latestBidBands = emptyList()
+        latestAskBands = emptyList()
+        latestLiquidityUpdateAt = 0L
+        lastProbabilityCalculationAt = 0L
         strengthBars.values.forEach { it.progress = 0 }
         strengthLabels.values.forEach { it.text = "—" }
 
@@ -1851,16 +1862,6 @@ class MainActivity : Activity() {
         try {
             val root = JSONObject(json)
             if (root.optString("coin") != "BTC") return
-            if (!timeframeCandles.keys.containsAll(requiredLevelTimeframes)) {
-                liquidityFeedDiagnostics =
-                    "Ожидание свечей: загружено ${timeframeCandles.keys.intersect(requiredLevelTimeframes).size}/5 таймфреймов"
-                return
-            }
-            // Один снимок уровней на 15-минутный интервал.
-            // Между пересчётами линии остаются неизменными, даже если цена
-            // растёт, падает или пересекает прежний уровень.
-            val calculationBucket = System.currentTimeMillis() / 900_000L
-            if (calculationBucket == lastLevelCalculationBucket) return
             val books = root.optJSONArray("books") ?: run {
                 liquidityFeedDiagnostics = "Данные стаканов: поле books отсутствует"
                 return
@@ -1914,22 +1915,43 @@ class MainActivity : Activity() {
                 "Поток стаканов: книг ${books.length()} | BUY уровней $rawBidLevels (ниже цены: $acceptedBidLevels) | " +
                 "SELL уровней $rawAskLevels (выше цены: $acceptedAskLevels)"
 
+            // Обновляем реальный стакан при каждом сообщении движка, а не
+            // только раз в 15 минут: уровни фиксированы, ликвидность — живая.
+            latestBidBands = bids.toList()
+            latestAskBands = asks.toList()
+            latestLiquidityUpdateAt = System.currentTimeMillis()
+
+            if (!timeframeCandles.keys.containsAll(requiredLevelTimeframes)) {
+                liquidityFeedDiagnostics =
+                    "Ожидание свечей: загружено ${timeframeCandles.keys.intersect(requiredLevelTimeframes).size}/5 таймфреймов"
+                return
+            }
+
+            // Уровни пересчитываются раз в 15 минут, но вероятности могут
+            // обновляться чаще по свежим стаканам и текущей цене.
+            val calculationBucket = System.currentTimeMillis() / 900_000L
+            if (calculationBucket == lastLevelCalculationBucket) {
+                if (System.currentTimeMillis() - lastProbabilityCalculationAt >= 10_000L) {
+                    showSupportResistance(activePriceLevels)
+                }
+                return
+            }
+
             val supports = buildHybridLevels(bids, isSupport = true, current = price)
             val resistances = buildHybridLevels(asks, isSupport = false, current = price)
 
             levelStrengths.clear()
             supports.forEachIndexed { index, info -> levelStrengths["S${index + 1}"] = info.strengthPercent }
             resistances.forEachIndexed { index, info -> levelStrengths["R${index + 1}"] = info.strengthPercent }
-            showSupportResistance(
-                PriceLevels(
-                    s1 = supports.getOrNull(0)?.price,
-                    s2 = supports.getOrNull(1)?.price,
-                    s3 = supports.getOrNull(2)?.price,
-                    r1 = resistances.getOrNull(0)?.price,
-                    r2 = resistances.getOrNull(1)?.price,
-                    r3 = resistances.getOrNull(2)?.price
-                )
+            activePriceLevels = PriceLevels(
+                s1 = supports.getOrNull(0)?.price,
+                s2 = supports.getOrNull(1)?.price,
+                s3 = supports.getOrNull(2)?.price,
+                r1 = resistances.getOrNull(0)?.price,
+                r2 = resistances.getOrNull(1)?.price,
+                r3 = resistances.getOrNull(2)?.price
             )
+            showSupportResistance(activePriceLevels)
             // Отмечаем интервал только после успешного расчёта и отображения.
             lastLevelCalculationBucket = calculationBucket
         } catch (_: Exception) {
@@ -2200,11 +2222,59 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Empirical directional estimate from historical touches of this exact level.
-     * S measures downside, R measures upside. Uses 5m price/volume history and
-     * hybrid level strength (technical chart plus aggregated order books).
-     * Returns null rather than inventing a percentage when sample size is small.
+     * Оценивает вероятность пробоя конкретного уровня в направлении,
+     * которое отображается в строке: S — вниз, R — вверх.
+     * Использует историю 5m, силу уровня и свежую объединённую ликвидность.
      */
+    private fun calculateOrderBookBreakPressure(
+        level: Double,
+        isSupport: Boolean,
+        price: Double
+    ): Double? {
+        // Стакан старше 30 секунд не считаем текущим подтверждением.
+        if (System.currentTimeMillis() - latestLiquidityUpdateAt > 30_000L) return null
+
+        // Для S анализируем BUY-ликвидность, удерживающую поддержку.
+        // Для R анализируем SELL-ликвидность, удерживающую сопротивление.
+        val bands = if (isSupport) latestBidBands else latestAskBands
+        if (bands.isEmpty()) return null
+
+        val levelTolerance = 0.0015
+        val wallUsd = bands.asSequence()
+            .filter {
+                it.high >= level * (1.0 - levelTolerance) &&
+                    it.low <= level * (1.0 + levelTolerance)
+            }
+            .sumOf { it.usd }
+
+        // Ликвидность на пути к уровню также поглощает рыночные заявки.
+        val corridorLow = min(level, price)
+        val corridorHigh = max(level, price)
+        val pathUsd = bands.asSequence()
+            .filter {
+                it.high >= corridorLow && it.low <= corridorHigh &&
+                    abs(((it.low + it.high) / 2.0) - level) / level > levelTolerance
+            }
+            .sumOf { it.usd }
+
+        val totalRelevantUsd = wallUsd + pathUsd
+        if (totalRelevantUsd <= 0.0) return null
+
+        val nearbyLow = price * 0.92
+        val nearbyHigh = price * 1.08
+        val nearbyDepthUsd = bands.asSequence()
+            .filter { it.high >= nearbyLow && it.low <= nearbyHigh }
+            .sumOf { it.usd }
+            .coerceAtLeast(totalRelevantUsd)
+
+        val wallShare = wallUsd / totalRelevantUsd
+        val depthStrength = (totalRelevantUsd / nearbyDepthUsd).coerceIn(0.0, 1.0)
+        val absorption = (wallShare * 0.65 + depthStrength * 0.35).coerceIn(0.0, 1.0)
+
+        // 0 — сильное поглощение заявками, 1 — слабая защита уровня.
+        return (1.0 - absorption).coerceIn(0.0, 1.0)
+    }
+
     private fun calculateDirectionalProbability(
         levelPrice: Double?,
         isSupport: Boolean,
@@ -2215,7 +2285,12 @@ class MainActivity : Activity() {
         val price = currentPrice
         if (!level.isFinite() || level <= 0.0 || price <= 0.0) return null
 
-        val history = timeframeCandles["5m"] ?: return null
+        // Основной график хранит до 7 суток 5m-свечей. Это позволяет
+        // корректно считать горизонт 24 часа (288 свечей), а не обрывать
+        // его на короткой выборке из 240 свечей.
+        val history = candles.toList().ifEmpty {
+            timeframeCandles["5m"] ?: return null
+        }
         val barsAhead = forecastBarsAhead.getOrNull(horizonIndex) ?: return null
         if (history.size <= barsAhead + 20) return null
 
@@ -2235,29 +2310,61 @@ class MainActivity : Activity() {
             if (future <= 0.0) continue
             val move = (future - touch.close) / touch.close
             val success = if (isSupport) move < -0.0004 else move > 0.0004
+
             val volumeWeight = if (averageVolume > 0.0 && touch.volume > 0.0) {
                 (touch.volume / averageVolume).coerceIn(0.5, 2.5)
             } else 1.0
-            if (success) weightedSuccess += volumeWeight
-            totalWeight += volumeWeight
+            // Более свежие касания получают немного больший вес.
+            val recencyWeight = (0.5 + 0.5 * i.toDouble() / history.lastIndex)
+                .coerceIn(0.5, 1.0)
+            val sampleWeight = volumeWeight * recencyWeight
+
+            if (success) weightedSuccess += sampleWeight
+            totalWeight += sampleWeight
             samples++
         }
 
         if (samples < 3 || totalWeight <= 0.0) return null
 
         val observed = weightedSuccess / totalWeight * 100.0
-        val strengthPrior = 50.0 + ((levelStrength ?: 50) - 50) * 0.20
-        val confidence = samples.toDouble() / (samples + 4.0)
+
+        // Сильная поддержка снижает риск пробоя S вниз; сильное сопротивление
+        // снижает риск пробоя R вверх. Сила уровня получена из графика и стаканов.
+        val strengthPrior = 50.0 - ((levelStrength ?: 50) - 50) * 0.25
+        val confidence = samples.toDouble() / (samples + 5.0)
         var probability = strengthPrior * (1.0 - confidence) + observed * confidence
 
+        // Свежая объединённая ликвидность бирж напрямую влияет на оценку:
+        // слабая защита уровня повышает вероятность пробоя в отображаемом направлении.
+        val bookPressure = calculateOrderBookBreakPressure(level, isSupport, price)
+        if (bookPressure != null) {
+            val bookEstimate = 50.0 + (bookPressure - 0.5) * 40.0
+            probability = probability * 0.75 + bookEstimate * 0.25
+        }
+
+        // Краткосрочный импульс свечей: вниз для S и вверх для R усиливает
+        // соответствующий сценарий, противоположный импульс — ослабляет.
+        val momentumBars = 12
+        if (history.size > momentumBars) {
+            val reference = history[history.lastIndex - momentumBars].close
+            val latest = history.last().close
+            if (reference > 0.0 && latest > 0.0) {
+                val momentum = (latest - reference) / reference
+                val directionalMomentum = if (isSupport) -momentum else momentum
+                probability += (directionalMomentum / 0.01).coerceIn(-1.0, 1.0) * 4.0
+            }
+        }
+
+        // Чем дальше текущая цена от уровня, тем осторожнее оценка реакции
+        // именно при его достижении.
         val recent = history.takeLast(48)
         val recentVolatility = if (recent.size >= 2) {
             recent.zipWithNext().mapNotNull { (a, b) ->
-                if (a.close > 0.0) kotlin.math.abs(b.close - a.close) / a.close else null
+                if (a.close > 0.0) abs(b.close - a.close) / a.close else null
             }.average().takeIf { it.isFinite() && it > 0.0 } ?: 0.001
         } else 0.001
 
-        val distance = kotlin.math.abs(price - level) / level
+        val distance = abs(price - level) / level
         val distanceScale = (
             recentVolatility * kotlin.math.sqrt(barsAhead.toDouble()) * 2.5
         ).coerceAtLeast(0.001)
@@ -2271,6 +2378,8 @@ class MainActivity : Activity() {
         levels: PriceLevels
     ) {
         if (destroyed || !::s1View.isInitialized) return
+        activePriceLevels = levels
+        lastProbabilityCalculationAt = System.currentTimeMillis()
 
         setLevelText(s1View, "S1", levels.s1, red)
         setLevelText(s2View, "S2", levels.s2, red)
