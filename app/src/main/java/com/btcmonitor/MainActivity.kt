@@ -179,10 +179,14 @@ class MainActivity : Activity() {
         view: TextView,
         name: String,
         value: Double?,
-        labelColor: Int
+        labelColor: Int,
+        zoneLow: Double? = null,
+        zoneHigh: Double? = null
     ) {
         val label = name
-        val price = formatPrice(value)
+        val price = if (zoneLow != null && zoneHigh != null && zoneLow > 0.0 && zoneHigh >= zoneLow)
+            "${formatPrice(zoneLow)}–${formatPrice(zoneHigh)}"
+        else formatPrice(value)
         val fullText = "$label\n$price"
         val styled = SpannableString(fullText)
         val priceStart = label.length + 1
@@ -1955,7 +1959,13 @@ class MainActivity : Activity() {
                 s3 = supports.getOrNull(2)?.price,
                 r1 = resistances.getOrNull(0)?.price,
                 r2 = resistances.getOrNull(1)?.price,
-                r3 = resistances.getOrNull(2)?.price
+                r3 = resistances.getOrNull(2)?.price,
+                s1Low = supports.getOrNull(0)?.zoneLow, s1High = supports.getOrNull(0)?.zoneHigh,
+                s2Low = supports.getOrNull(1)?.zoneLow, s2High = supports.getOrNull(1)?.zoneHigh,
+                s3Low = supports.getOrNull(2)?.zoneLow, s3High = supports.getOrNull(2)?.zoneHigh,
+                r1Low = resistances.getOrNull(0)?.zoneLow, r1High = resistances.getOrNull(0)?.zoneHigh,
+                r2Low = resistances.getOrNull(1)?.zoneLow, r2High = resistances.getOrNull(1)?.zoneHigh,
+                r3Low = resistances.getOrNull(2)?.zoneLow, r3High = resistances.getOrNull(2)?.zoneHigh
             )
             showSupportResistance(activePriceLevels)
             // Отмечаем интервал только после успешного расчёта и отображения.
@@ -1967,6 +1977,8 @@ class MainActivity : Activity() {
 
     private data class HybridLevelInfo(
         val price: Double,
+        val zoneLow: Double,
+        val zoneHigh: Double,
         val source: String,
         val touches: Int,
         val liquidityUsd: Double,
@@ -1976,6 +1988,8 @@ class MainActivity : Activity() {
 
     private data class HybridLevelCandidate(
         var price: Double,
+        var zoneLow: Double,
+        var zoneHigh: Double,
         var score: Double,
         var totalUsd: Double = 0.0,
         var touches: Int = 0,
@@ -2020,7 +2034,9 @@ class MainActivity : Activity() {
             timeframe: String? = null,
             liquidityUsd: Double = 0.0,
             technical: Boolean = false,
-            liquidity: Boolean = false
+            liquidity: Boolean = false,
+            zoneLow: Double = price,
+            zoneHigh: Double = price
         ) {
             if (!price.isFinite() || price <= 0.0) return
             if (isSupport && price >= current) return
@@ -2039,6 +2055,8 @@ class MainActivity : Activity() {
                 existing.price =
                     (existing.price * oldWeight + price * newWeight) /
                     (oldWeight + newWeight)
+                existing.zoneLow = min(existing.zoneLow, min(zoneLow, price))
+                existing.zoneHigh = max(existing.zoneHigh, max(zoneHigh, price))
                 existing.score += score
                 existing.touches += touches
                 existing.totalUsd += liquidityUsd
@@ -2049,6 +2067,8 @@ class MainActivity : Activity() {
                 candidates.add(
                     HybridLevelCandidate(
                         price = price,
+                        zoneLow = min(zoneLow, price),
+                        zoneHigh = max(zoneHigh, price),
                         score = score,
                         totalUsd = liquidityUsd,
                         touches = touches,
@@ -2119,7 +2139,9 @@ class MainActivity : Activity() {
                     score = score,
                     touches = touches,
                     timeframe = timeframe,
-                    technical = true
+                    technical = true,
+                    zoneLow = candle.low,
+                    zoneHigh = candle.high
                 )
             }
         }
@@ -2169,7 +2191,9 @@ class MainActivity : Activity() {
                     price = bookPrice,
                     score = bookScore,
                     liquidityUsd = cluster.totalUsd,
-                    liquidity = true
+                    liquidity = true,
+                    zoneLow = cluster.low,
+                    zoneHigh = cluster.high
                 )
             }
         }
@@ -2217,8 +2241,24 @@ class MainActivity : Activity() {
                         timeframeBonus
                     ).toInt().coerceIn(1, 99)
 
+                val minimumZoneHalfWidth = it.price * 0.0004
+                var zoneLow = min(it.zoneLow, it.price)
+                var zoneHigh = max(it.zoneHigh, it.price)
+                if (zoneHigh - zoneLow < minimumZoneHalfWidth * 2.0) {
+                    zoneLow = it.price - minimumZoneHalfWidth
+                    zoneHigh = it.price + minimumZoneHalfWidth
+                }
+                if (isSupport) {
+                    zoneHigh = min(zoneHigh, current * 0.9995)
+                    zoneLow = min(zoneLow, zoneHigh)
+                } else {
+                    zoneLow = max(zoneLow, current * 1.0005)
+                    zoneHigh = max(zoneHigh, zoneLow)
+                }
                 HybridLevelInfo(
                     price = it.price,
+                    zoneLow = zoneLow,
+                    zoneHigh = zoneHigh,
                     source = when {
                         it.hasTechnical && it.hasLiquidity -> "ГРАФИК + СТАКАН"
                         it.hasLiquidity -> "СТАКАНЫ"
@@ -2291,7 +2331,9 @@ class MainActivity : Activity() {
         levelPrice: Double?,
         isSupport: Boolean,
         horizonIndex: Int,
-        levelStrength: Int?
+        levelStrength: Int?,
+        zoneLow: Double? = null,
+        zoneHigh: Double? = null
     ): Double? {
         val level = levelPrice ?: return null
         val price = currentPrice
@@ -2304,7 +2346,10 @@ class MainActivity : Activity() {
         if (history.size <= barsAhead + 20) return null
 
         val averageVolume = history.map { it.volume }.filter { it > 0.0 }.average()
-        val touchTolerance = 0.0015
+        val effectiveLow = zoneLow?.takeIf { it > 0.0 } ?: level
+        val effectiveHigh = zoneHigh?.takeIf { it >= effectiveLow } ?: level
+        val zoneWidth = (effectiveHigh - effectiveLow) / level
+        val touchTolerance = max(0.0015, zoneWidth * 0.15)
         // Для каждого исторического касания определяем, какое событие произошло
         // первым: пробой уровня или отбой от него. Одно лишь направление close
         // через N свечей больше не считается доказательством пробоя.
@@ -2316,8 +2361,8 @@ class MainActivity : Activity() {
 
         for (i in 2 until history.size - barsAhead) {
             val touch = history[i]
-            val touched = touch.low <= level * (1.0 + touchTolerance) &&
-                touch.high >= level * (1.0 - touchTolerance)
+            val touched = touch.low <= effectiveHigh * (1.0 + touchTolerance) &&
+                touch.high >= effectiveLow * (1.0 - touchTolerance)
             if (!touched || touch.close <= 0.0) continue
 
             var outcome: Boolean? = null
@@ -2325,14 +2370,14 @@ class MainActivity : Activity() {
             for (j in i + 1..lastFutureIndex) {
                 val futureBar = history[j]
                 val broke = if (isSupport) {
-                    futureBar.low <= level * (1.0 - breakDistance)
+                    futureBar.low <= effectiveLow * (1.0 - breakDistance)
                 } else {
-                    futureBar.high >= level * (1.0 + breakDistance)
+                    futureBar.high >= effectiveHigh * (1.0 + breakDistance)
                 }
                 val bounced = if (isSupport) {
-                    futureBar.high >= level * (1.0 + bounceDistance)
+                    futureBar.high >= effectiveHigh * (1.0 + bounceDistance)
                 } else {
-                    futureBar.low <= level * (1.0 - bounceDistance)
+                    futureBar.low <= effectiveLow * (1.0 - bounceDistance)
                 }
 
                 // Если оба барьера задеты одной свечой, порядок неизвестен —
@@ -2402,7 +2447,11 @@ class MainActivity : Activity() {
             }.average().takeIf { it.isFinite() && it > 0.0 } ?: 0.001
         } else 0.001
 
-        val distance = abs(price - level) / level
+        val distance = when {
+            price in effectiveLow..effectiveHigh -> 0.0
+            price < effectiveLow -> (effectiveLow - price) / level
+            else -> (price - effectiveHigh) / level
+        }
         val distanceScale = (
             recentVolatility * kotlin.math.sqrt(barsAhead.toDouble()) * 2.5
         ).coerceAtLeast(0.001)
@@ -2419,13 +2468,12 @@ class MainActivity : Activity() {
         activePriceLevels = levels
         lastProbabilityCalculationAt = System.currentTimeMillis()
 
-        setLevelText(s1View, "S1", levels.s1, red)
-        setLevelText(s2View, "S2", levels.s2, red)
-        setLevelText(s3View, "S3", levels.s3, red)
-
-        setLevelText(r1View, "R1", levels.r1, green)
-        setLevelText(r2View, "R2", levels.r2, green)
-        setLevelText(r3View, "R3", levels.r3, green)
+        setLevelText(s1View, "S1", levels.s1, red, levels.s1Low, levels.s1High)
+        setLevelText(s2View, "S2", levels.s2, red, levels.s2Low, levels.s2High)
+        setLevelText(s3View, "S3", levels.s3, red, levels.s3Low, levels.s3High)
+        setLevelText(r1View, "R1", levels.r1, green, levels.r1Low, levels.r1High)
+        setLevelText(r2View, "R2", levels.r2, green, levels.r2Low, levels.r2High)
+        setLevelText(r3View, "R3", levels.r3, green, levels.r3Low, levels.r3High)
 
         val levelPrices = mapOf(
             "S1" to levels.s1, "S2" to levels.s2, "S3" to levels.s3,
@@ -2440,8 +2488,16 @@ class MainActivity : Activity() {
             val percentages = forecastPercentViews[name] ?: continue
             val bars = forecastBarViews[name] ?: continue
             for (index in forecastHorizons.indices) {
+                val zone = when (name) {
+                    "S1" -> levels.s1Low to levels.s1High
+                    "S2" -> levels.s2Low to levels.s2High
+                    "S3" -> levels.s3Low to levels.s3High
+                    "R1" -> levels.r1Low to levels.r1High
+                    "R2" -> levels.r2Low to levels.r2High
+                    else -> levels.r3Low to levels.r3High
+                }
                 val probability = calculateDirectionalProbability(
-                    levelPrice, support, index, levelStrengths[name]
+                    levelPrice, support, index, levelStrengths[name], zone.first, zone.second
                 )
                 percentages.getOrNull(index)?.apply {
                     text = probability?.let { "${it.toInt()}%" } ?: "—"
@@ -2627,12 +2683,14 @@ private data class Candle(
 )
 
 private data class PriceLevels(
-    val s1: Double? = null,
-    val s2: Double? = null,
-    val s3: Double? = null,
-    val r1: Double? = null,
-    val r2: Double? = null,
-    val r3: Double? = null
+    val s1: Double? = null, val s2: Double? = null, val s3: Double? = null,
+    val r1: Double? = null, val r2: Double? = null, val r3: Double? = null,
+    val s1Low: Double? = null, val s1High: Double? = null,
+    val s2Low: Double? = null, val s2High: Double? = null,
+    val s3Low: Double? = null, val s3High: Double? = null,
+    val r1Low: Double? = null, val r1High: Double? = null,
+    val r2Low: Double? = null, val r2High: Double? = null,
+    val r3Low: Double? = null, val r3High: Double? = null
 )
 
 private class ProbabilityBarView(
