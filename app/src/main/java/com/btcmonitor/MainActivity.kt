@@ -2692,7 +2692,7 @@ private class CandleChartView(
 
         // При сильном приближении BTC: основные отметки через 100 USDT,
         // промежуточные линии — через 50 USDT. На дальнем масштабе шаг растёт.
-        val rawMajorStep = totalSpread / 5.0
+        val rawMajorStep = totalSpread / 6.0
         val majorStep = max(
             nicePriceStep(rawMajorStep),
             minimumPriceStep(chartMax)
@@ -2708,23 +2708,23 @@ private class CandleChartView(
             val gridY = y(priceAtLine)
             val isMajor = minorIndex % 2L == 0L
 
-            canvas.drawLine(
-                left,
-                gridY,
-                right,
-                gridY,
-                if (isMajor) gridPaint else minorGridPaint
-            )
-
-            if (isMajor && gridY >= plotTop - dp(2f) &&
-                gridY <= priceBottom + dp(2f)
-            ) {
-                canvas.drawText(
-                    String.format(Locale.US, "%,.0f", priceAtLine),
-                    right + dp(8f),
-                    gridY + dp(4f),
-                    axisPaint
+            if (gridY >= plotTop && gridY <= priceBottom) {
+                canvas.drawLine(
+                    left,
+                    gridY,
+                    right,
+                    gridY,
+                    if (isMajor) gridPaint else minorGridPaint
                 )
+
+                if (isMajor) {
+                    canvas.drawText(
+                        String.format(Locale.US, "%,.0f", priceAtLine),
+                        right + dp(8f),
+                        gridY + dp(4f),
+                        axisPaint
+                    )
+                }
             }
 
             minorIndex++
