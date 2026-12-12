@@ -453,14 +453,18 @@ class MainActivity : Activity() {
         }
 
         chartView = CandleChartView(this)
+        // Смещаем весь визуальный блок вниз на 5 мм (около 19 dp).
+        // Нижний свободный участок уменьшается на ту же величину.
+        chartView.translationY = dp(19)
 
         // R — вероятность роста, S — вероятность снижения на каждом горизонте.
         val levelsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(black)
-            setPadding(dp(3), dp(2), dp(3), dp(2))
+            setPadding(0, dp(2), 0, dp(2))
         }
+        levelsPanel.translationY = dp(19)
 
         fun makeLevelRow(
             name: String,
@@ -473,7 +477,7 @@ class MainActivity : Activity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(2), 0, dp(2), 0)
+                setPadding(0, 0, 0, 0)
             }
 
             val label = TextView(this).apply {
@@ -486,7 +490,7 @@ class MainActivity : Activity() {
                 includeFontPadding = false
                 setPadding(dp(1), 0, dp(2), 0)
             }
-            row.addView(label, LinearLayout.LayoutParams(dp(70), dp(42)))
+            row.addView(label, LinearLayout.LayoutParams(dp(58), dp(42)))
 
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -499,7 +503,7 @@ class MainActivity : Activity() {
                 val column = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
-                    setPadding(dp(1), 0, dp(1), 0)
+                    setPadding(0, 0, 0, 0)
                 }
 
                 val percent = TextView(this).apply {
