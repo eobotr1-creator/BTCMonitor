@@ -169,7 +169,7 @@ class MainActivity : Activity() {
         value: Double?,
         labelColor: Int
     ) {
-        val label = "$name   "
+        val label = "$name "
         val fullText = label + formatPrice(value)
         val styled = SpannableString(fullText)
 
@@ -469,8 +469,8 @@ class MainActivity : Activity() {
             }
 
             val label = TextView(this).apply {
-                text = "$name   —"
-                textSize = 15f
+                text = "$name —"
+                textSize = 19.5f
                 setTextColor(labelColor)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER_VERTICAL
@@ -478,7 +478,7 @@ class MainActivity : Activity() {
                 includeFontPadding = false
                 setPadding(dp(1), 0, dp(3), 0)
             }
-            row.addView(label, LinearLayout.LayoutParams(dp(100), dp(42)))
+            row.addView(label, LinearLayout.LayoutParams(dp(110), dp(42)))
 
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
