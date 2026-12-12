@@ -456,6 +456,11 @@ class MainActivity : Activity() {
         // Смещаем весь визуальный блок вниз на 5 мм (около 19 dp).
         // Нижний свободный участок уменьшается на ту же величину.
         chartView.translationY = dp(19)
+        // Сжимаем график на 5% сверху, сохраняя нижнюю границу на прежнем месте.
+        chartView.post {
+            chartView.pivotY = chartView.height.toFloat()
+            chartView.scaleY = 0.95f
+        }
 
         // R — вероятность роста, S — вероятность снижения на каждом горизонте.
         val levelsPanel = LinearLayout(this).apply {
@@ -490,7 +495,8 @@ class MainActivity : Activity() {
                 includeFontPadding = false
                 setPadding(dp(1), 0, dp(2), 0)
             }
-            row.addView(label, LinearLayout.LayoutParams(dp(58), dp(42)))
+            // Уменьшаем левую колонку, чтобы полосы прогноза начинались ближе к R/S.
+            row.addView(label, LinearLayout.LayoutParams(dp(48), dp(42)))
 
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -633,8 +639,8 @@ class MainActivity : Activity() {
             )
         )
 
-        // Нижняя пустая область принимает прежний верхний отступ.
-        // График остаётся прежней высоты, нижнее пространство не растягивается.
+        // Нижняя пустая область сохраняется; уменьшение графика выполнено
+        // визуальным масштабированием от нижней границы, без сдвига таблицы.
         root.addView(
             View(this),
             LinearLayout.LayoutParams(
