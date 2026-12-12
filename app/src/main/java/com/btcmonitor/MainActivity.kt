@@ -510,7 +510,7 @@ class MainActivity : Activity() {
                 setPadding(dp(1), 0, dp(2), 0)
             }
             // Уменьшаем левую колонку, чтобы полосы прогноза начинались ближе к R/S.
-            row.addView(label, LinearLayout.LayoutParams(dp(48), dp(42)))
+            row.addView(label, LinearLayout.LayoutParams(dp(104), dp(48)))
 
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -572,7 +572,7 @@ class MainActivity : Activity() {
 
             row.addView(
                 columns,
-                LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                     marginStart = dp(0)
                 }
             )
@@ -591,7 +591,7 @@ class MainActivity : Activity() {
         val s3Item = makeLevelRow("S3", red, red, green); s3View = s3Item.second
 
         listOf(r1Item, r2Item, r3Item, s1Item, s2Item, s3Item).forEach { item ->
-            levelsPanel.addView(item.first, LinearLayout.LayoutParams(-1, dp(45)))
+            levelsPanel.addView(item.first, LinearLayout.LayoutParams(-1, dp(51)))
         }
         root.addView(
             header,
@@ -649,28 +649,12 @@ class MainActivity : Activity() {
             levelsPanel,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(276)
+                dp(310)
             )
         )
 
-        // Нижняя пустая область сохраняется; уменьшение графика выполнено
-        // визуальным масштабированием от нижней границы, без сдвига таблицы.
-        root.addView(
-            View(this),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(12)
-            )
-        )
-
-        root.addView(
-            View(this),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                0.05f
-            )
-        )
+        // Таблица расширена вниз за счёт нижнего пустого пространства.
+        // Верх графика, шапка и отступ над графиком остаются на прежнем месте.
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(
