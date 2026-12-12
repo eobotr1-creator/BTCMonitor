@@ -2004,24 +2004,28 @@ class MainActivity : Activity() {
         )
         val histories = timeframeCandles.toMap()
 
-        // Без полного набора ТФ не строим неполный или смешанный рейтинг.
+        // Строим единый рейтинг только по согласованному набору таймфреймов.
         if (!histories.keys.containsAll(requiredLevelTimeframes)) return emptyList()
 
-        fun addTechnicalCandidate(
+        fun addCandidate(
             price: Double,
             score: Double,
-            touches: Int,
-            timeframe: String
+            touches: Int = 0,
+            timeframe: String? = null,
+            liquidityUsd: Double = 0.0,
+            technical: Boolean = false,
+            liquidity: Boolean = false
         ) {
             if (!price.isFinite() || price <= 0.0) return
+            if (isSupport && price >= current) return
+            if (!isSupport && price <= current) return
+
+            // Объединяем только одну и ту же ценовую зону, а не все уровни
+            // в условном процентном диапазоне от текущей цены.
             val mergeTolerance = 0.0025
             val existing = candidates
-                .filter {
-                    kotlin.math.abs(it.price - price) / price <= mergeTolerance
-                }
-                .minByOrNull {
-                    kotlin.math.abs(it.price - price) / price
-                }
+                .filter { abs(it.price - price) / price <= mergeTolerance }
+                .minByOrNull { abs(it.price - price) / price }
 
             if (existing != null) {
                 val oldWeight = existing.score.coerceAtLeast(0.1)
@@ -2031,21 +2035,30 @@ class MainActivity : Activity() {
                     (oldWeight + newWeight)
                 existing.score += score
                 existing.touches += touches
-                existing.timeframes.add(timeframe)
+                existing.totalUsd += liquidityUsd
+                existing.hasTechnical = existing.hasTechnical || technical
+                existing.hasLiquidity = existing.hasLiquidity || liquidity
+                if (timeframe != null) existing.timeframes.add(timeframe)
             } else {
                 candidates.add(
                     HybridLevelCandidate(
                         price = price,
                         score = score,
+                        totalUsd = liquidityUsd,
                         touches = touches,
-                        hasTechnical = true,
-                        timeframes = mutableSetOf(timeframe)
+                        hasTechnical = technical,
+                        hasLiquidity = liquidity,
+                        timeframes = mutableSetOf<String>().apply {
+                            if (timeframe != null) add(timeframe)
+                        }
                     )
                 )
             }
         }
 
-        // Поиск подтверждённых локальных экстремумов на каждом таймфрейме.
+        // 1. Технические зоны: локальные экстремумы на всех пяти таймфреймах.
+        // Глубина поиска определяется фактически загруженной историей,
+        // а не искусственным ограничением в 8% от текущей цены.
         for (timeframe in requiredLevelTimeframes) {
             val history = histories[timeframe] ?: continue
             if (history.size < 7) continue
@@ -2071,15 +2084,12 @@ class MainActivity : Activity() {
                 val pivot = if (isSupport) candle.low else candle.high
                 if (isSupport && pivot >= current) continue
                 if (!isSupport && pivot <= current) continue
-                if (kotlin.math.abs(current - pivot) / current > 0.08) continue
 
                 val touches = history.count { bar ->
                     val test = if (isSupport) bar.low else bar.high
-                    kotlin.math.abs(test - pivot) / pivot <= 0.0012
+                    abs(test - pivot) / pivot <= 0.0015
                 }
 
-                // Реакция после pivot оценивается только по уже закрытым
-                // историческим свечам, не по будущим относительно текущего времени.
                 val reactionBars = history.subList(
                     i + 1,
                     minOf(i + 5, history.size)
@@ -2098,20 +2108,24 @@ class MainActivity : Activity() {
                     1.5 + touches * 0.55 + recency * 0.7 + reactionScore
                 )
 
-                addTechnicalCandidate(pivot, score, touches, timeframe)
+                addCandidate(
+                    price = pivot,
+                    score = score,
+                    touches = touches,
+                    timeframe = timeframe,
+                    technical = true
+                )
             }
         }
 
-        if (candidates.isEmpty()) return emptyList()
-
-        // Объединяем близкие заявки разных бирж в общие кластеры.
+        // 2. Кластеры стаканов объединяются между биржами.
+        // Сильная самостоятельная стена может стать уровнем и без совпадающего pivot.
         val sortedBands = bands.sortedBy { it.low }
         val bookClusters = mutableListOf<LiquidityCluster>()
 
         for (band in sortedBands) {
             val last = bookClusters.lastOrNull()
-            val joins = last != null &&
-                band.low <= last.high * (1.0 + 0.0007)
+            val joins = last != null && band.low <= last.high * (1.0 + 0.0007)
 
             if (joins && last != null) {
                 val edge = if (isSupport) band.high else band.low
@@ -2133,71 +2147,43 @@ class MainActivity : Activity() {
             }
         }
 
-        // Стакан не добавляет самостоятельные уровни: только подтверждает
-        // ближайший свечной pivot в пределах 0.25% и даёт ограниченный бонус.
         val maxUsd = bookClusters.maxOfOrNull { it.totalUsd } ?: 0.0
-        for (cluster in bookClusters) {
-            val bookPrice = cluster.weightedEdge.coerceIn(cluster.low, cluster.high)
-            val onCorrectSide = if (isSupport) bookPrice < current else bookPrice > current
-            if (!onCorrectSide || maxUsd <= 0.0) continue
-            if (kotlin.math.abs(current - bookPrice) / current > 0.08) continue
+        if (maxUsd > 0.0) {
+            for (cluster in bookClusters) {
+                val bookPrice = cluster.weightedEdge.coerceIn(cluster.low, cluster.high)
+                val relativeStrength = cluster.totalUsd / maxUsd
+                // Отсекаем мелкие случайные заявки относительно крупнейшей
+                // стены текущего снимка. Порог не задаёт расстояние до цены.
+                if (relativeStrength < 0.18) continue
 
-            val matching = candidates
-                .filter {
-                    kotlin.math.abs(it.price - bookPrice) / bookPrice <= 0.0025
-                }
-                .minByOrNull {
-                    kotlin.math.abs(it.price - bookPrice) / bookPrice
-                } ?: continue
+                val bookScore = 4.0 +
+                    kotlin.math.ln(1.0 + relativeStrength * 20.0) * 3.0
 
-            val relativeStrength =
-                (cluster.totalUsd / maxUsd).coerceIn(0.0, 1.0)
-            val rawBonus = 1.5 + kotlin.math.ln(1.0 + relativeStrength * 20.0)
-            val cappedBonus = min(rawBonus, matching.score * 0.35)
-
-            matching.score += cappedBonus
-            matching.totalUsd += cluster.totalUsd
-            matching.hasLiquidity = true
-        }
-
-        candidates.forEach { candidate ->
-            candidate.score +=
-                kotlin.math.ln(1.0 + candidate.touches.toDouble()) * 0.35
-        }
-
-        // Выбираем ближайшие, средние и дальние свечные зоны.
-        val distanceBands = listOf(
-            0.0 to 0.008,
-            0.008 to 0.025,
-            0.025 to 0.08
-        )
-        val selected = mutableListOf<HybridLevelCandidate>()
-
-        for ((minDistance, maxDistance) in distanceBands) {
-            val inBand = candidates.filter { candidate ->
-                val distance = kotlin.math.abs(current - candidate.price) / current
-                distance >= minDistance && distance < maxDistance &&
-                    selected.none {
-                        kotlin.math.abs(it.price - candidate.price) / current < 0.0015
-                    }
+                addCandidate(
+                    price = bookPrice,
+                    score = bookScore,
+                    liquidityUsd = cluster.totalUsd,
+                    liquidity = true
+                )
             }
-            inBand.maxByOrNull { it.score }?.let { selected.add(it) }
         }
 
-        if (selected.size < 3) {
-            candidates
-                .filter { candidate ->
-                    selected.none {
-                        kotlin.math.abs(it.price - candidate.price) / current < 0.0015
-                    }
-                }
-                .sortedBy { kotlin.math.abs(current - it.price) }
-                .take(3 - selected.size)
-                .forEach { selected.add(it) }
+        if (candidates.isEmpty()) return emptyList()
+
+        // Дополнительный вес повторных касаний.
+        candidates.forEach { candidate ->
+            candidate.score += kotlin.math.ln(1.0 + candidate.touches.toDouble()) * 0.35
         }
 
-        return selected
-            .sortedBy { kotlin.math.abs(current - it.price) }
+        // Никаких фиксированных зон 0.8% / 2.5% / 8% и никакого
+        // добора отсутствующего глубокого уровня ближайшим дубликатом.
+        // S1/S2/S3 и R1/R2/R3 — следующие отдельные подтверждённые зоны
+        // в порядке удаления от текущей цены.
+        return candidates
+            .sortedWith(
+                compareBy<HybridLevelCandidate> { abs(current - it.price) }
+                    .thenByDescending { it.score }
+            )
             .take(3)
             .map { candidate ->
                 val timeframeBonus = candidate.timeframes.size * 3.0
@@ -2208,10 +2194,10 @@ class MainActivity : Activity() {
 
                 HybridLevelInfo(
                     price = candidate.price,
-                    source = if (candidate.hasLiquidity) {
-                        "ГРАФИК + СТАКАН"
-                    } else {
-                        "ТОЛЬКО ГРАФИК"
+                    source = when {
+                        candidate.hasTechnical && candidate.hasLiquidity -> "ГРАФИК + СТАКАН"
+                        candidate.hasLiquidity -> "СТАКАНЫ"
+                        else -> "ТОЛЬКО ГРАФИК"
                     },
                     touches = candidate.touches,
                     liquidityUsd = candidate.totalUsd,
@@ -2285,9 +2271,6 @@ class MainActivity : Activity() {
         val price = currentPrice
         if (!level.isFinite() || level <= 0.0 || price <= 0.0) return null
 
-        // Основной график хранит до 7 суток 5m-свечей. Это позволяет
-        // корректно считать горизонт 24 часа (288 свечей), а не обрывать
-        // его на короткой выборке из 240 свечей.
         val history = candles.toList().ifEmpty {
             timeframeCandles["5m"] ?: return null
         }
@@ -2295,55 +2278,84 @@ class MainActivity : Activity() {
         if (history.size <= barsAhead + 20) return null
 
         val averageVolume = history.map { it.volume }.filter { it > 0.0 }.average()
-        val tolerance = 0.0015
-        var weightedSuccess = 0.0
+        val touchTolerance = 0.0015
+        // Для каждого исторического касания определяем, какое событие произошло
+        // первым: пробой уровня или отбой от него. Одно лишь направление close
+        // через N свечей больше не считается доказательством пробоя.
+        val breakDistance = 0.0015
+        val bounceDistance = 0.0030
+        var weightedBreaks = 0.0
         var totalWeight = 0.0
         var samples = 0
 
         for (i in 2 until history.size - barsAhead) {
             val touch = history[i]
-            val touched = touch.low <= level * (1.0 + tolerance) &&
-                touch.high >= level * (1.0 - tolerance)
+            val touched = touch.low <= level * (1.0 + touchTolerance) &&
+                touch.high >= level * (1.0 - touchTolerance)
             if (!touched || touch.close <= 0.0) continue
 
-            val future = history[i + barsAhead].close
-            if (future <= 0.0) continue
-            val move = (future - touch.close) / touch.close
-            val success = if (isSupport) move < -0.0004 else move > 0.0004
+            var outcome: Boolean? = null
+            val lastFutureIndex = minOf(history.lastIndex, i + barsAhead)
+            for (j in i + 1..lastFutureIndex) {
+                val futureBar = history[j]
+                val broke = if (isSupport) {
+                    futureBar.low <= level * (1.0 - breakDistance)
+                } else {
+                    futureBar.high >= level * (1.0 + breakDistance)
+                }
+                val bounced = if (isSupport) {
+                    futureBar.high >= level * (1.0 + bounceDistance)
+                } else {
+                    futureBar.low <= level * (1.0 - bounceDistance)
+                }
+
+                // Если оба барьера задеты одной свечой, порядок неизвестен —
+                // такой случай не используем для обучения, чтобы не угадывать.
+                if (broke && bounced) {
+                    outcome = null
+                    break
+                }
+                if (broke) {
+                    outcome = true
+                    break
+                }
+                if (bounced) {
+                    outcome = false
+                    break
+                }
+            }
+            if (outcome == null) continue
 
             val volumeWeight = if (averageVolume > 0.0 && touch.volume > 0.0) {
                 (touch.volume / averageVolume).coerceIn(0.5, 2.5)
             } else 1.0
-            // Более свежие касания получают немного больший вес.
             val recencyWeight = (0.5 + 0.5 * i.toDouble() / history.lastIndex)
                 .coerceIn(0.5, 1.0)
             val sampleWeight = volumeWeight * recencyWeight
 
-            if (success) weightedSuccess += sampleWeight
+            if (outcome) weightedBreaks += sampleWeight
             totalWeight += sampleWeight
             samples++
         }
 
-        if (samples < 3 || totalWeight <= 0.0) return null
+        // При малом числе исторических примеров не выдаём псевдоточную оценку.
+        if (samples < 5 || totalWeight <= 0.0) return null
 
-        val observed = weightedSuccess / totalWeight * 100.0
+        val observedBreakRate = weightedBreaks / totalWeight * 100.0
+        val strengthPrior = 50.0 - ((levelStrength ?: 50) - 50) * 0.20
+        val confidence = samples.toDouble() / (samples + 8.0)
+        var probability = strengthPrior * (1.0 - confidence) +
+            observedBreakRate * confidence
 
-        // Сильная поддержка снижает риск пробоя S вниз; сильное сопротивление
-        // снижает риск пробоя R вверх. Сила уровня получена из графика и стаканов.
-        val strengthPrior = 50.0 - ((levelStrength ?: 50) - 50) * 0.25
-        val confidence = samples.toDouble() / (samples + 5.0)
-        var probability = strengthPrior * (1.0 - confidence) + observed * confidence
-
-        // Свежая объединённая ликвидность бирж напрямую влияет на оценку:
-        // слабая защита уровня повышает вероятность пробоя в отображаемом направлении.
+        // Текущая ликвидность стакана корректирует историческую оценку,
+        // но не подменяет её и используется только пока снимок свежий.
         val bookPressure = calculateOrderBookBreakPressure(level, isSupport, price)
         if (bookPressure != null) {
             val bookEstimate = 50.0 + (bookPressure - 0.5) * 40.0
             probability = probability * 0.75 + bookEstimate * 0.25
         }
 
-        // Краткосрочный импульс свечей: вниз для S и вверх для R усиливает
-        // соответствующий сценарий, противоположный импульс — ослабляет.
+        // Краткосрочный импульс: вниз для S и вверх для R.
         val momentumBars = 12
         if (history.size > momentumBars) {
             val reference = history[history.lastIndex - momentumBars].close
@@ -2355,8 +2367,8 @@ class MainActivity : Activity() {
             }
         }
 
-        // Чем дальше текущая цена от уровня, тем осторожнее оценка реакции
-        // именно при его достижении.
+        // Чем дальше цена от уровня, тем ближе оценка к нейтральной:
+        // процент относится к реакции при подходе к уровню, а не к движению прямо сейчас.
         val recent = history.takeLast(48)
         val recentVolatility = if (recent.size >= 2) {
             recent.zipWithNext().mapNotNull { (a, b) ->
