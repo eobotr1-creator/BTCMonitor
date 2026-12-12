@@ -2548,9 +2548,9 @@ private class CandleChartView(
         super.onDraw(canvas)
         canvas.drawColor(Color.BLACK)
 
-        // Нижние 121 dp графика обрезаются по нижней ценовой отметке.
+        // Нижняя часть графика обрезается сразу под нижней ценовой подписью.
         // Виртуальная высота сохраняет прежний масштаб свечей и ценовой шкалы.
-        val renderHeight = height + dp(121f)
+        val renderHeight = height + dp(111f)
         val left = dp(5f)
         val top = dp(8f)
         val right = width - dp(78f)
