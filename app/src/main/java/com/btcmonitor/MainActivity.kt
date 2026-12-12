@@ -105,7 +105,7 @@ class MainActivity : Activity() {
     private val levelCandles = mutableListOf<Candle>()
     private val timeframeCandles = ConcurrentHashMap<String, List<Candle>>()
     @Volatile private var timeframeRequestGeneration = 0
-    private val requiredLevelTimeframes = setOf("1m", "5m", "15m", "1h", "4h", "1d")
+    private val requiredLevelTimeframes = setOf("1m", "5m", "15m", "1h", "4h", "1d", "1w")
     // Уровни фиксируются на 15 минут и не следуют за каждой новой ценой.
     @Volatile private var lastLevelCalculationBucket = -1L
     private val levelStrengths = mutableMapOf<String, Int>()
@@ -1483,8 +1483,9 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Отдельная история 15m (192 свечи ≈ 48 часов) для поиска
-     * подтверждённых технических swing-зон. График приложения остаётся 5m.
+     * Независимая история Binance для краткосрочных и глобальных уровней.
+     * 1d до 1000 свечей (≈2,7 года), 1w до 520 свечей (≈10 лет).
+     * История графика приложения остаётся отдельной.
      */
     private fun fetchLevelCandles() {
         if (selectedSymbol != "BTCUSDT") {
@@ -1496,21 +1497,21 @@ class MainActivity : Activity() {
 
         val symbol = selectedSymbol
         val generation = ++timeframeRequestGeneration
-        // Начинаем новый согласованный набор. Пока не загружены все 5 ТФ,
-        // расчёт не использует смесь новых и устаревших свечей.
+        // Начинаем новый согласованный набор без смеси новых и устаревших свечей.
         timeframeCandles.clear()
         levelCandles.clear()
 
-        // Для ближних уровней оставляем детальные свечи, а для глубоких
-        // загружаем более длинную историю 4h и 1d.
+        // Ближние уровни: 5m/15m/1h. Средние: 4h/1d.
+        // Глобальные уровни: дневная история за ~2,7 года и недельная за ~10 лет.
+        // Binance ограничивает один запрос 1000 свечами.
         val frames = listOf(
-            // Отдельная минутная история нужна для независимого прогноза на 15 минут.
             "1m" to 1000,
             "5m" to 1000,
-            "15m" to 192,
-            "1h" to 336,
-            "4h" to 360,
-            "1d" to 365
+            "15m" to 1000,
+            "1h" to 1000,
+            "4h" to 1000,
+            "1d" to 1000,
+            "1w" to 520
         )
 
         frames.forEach { (interval, limit) ->
@@ -1934,7 +1935,7 @@ class MainActivity : Activity() {
 
             if (!timeframeCandles.keys.containsAll(requiredLevelTimeframes)) {
                 liquidityFeedDiagnostics =
-                    "Ожидание свечей: загружено ${timeframeCandles.keys.intersect(requiredLevelTimeframes).size}/6 таймфреймов"
+                    "Ожидание свечей: загружено ${timeframeCandles.keys.intersect(requiredLevelTimeframes).size}/7 таймфреймов"
                 return
             }
 
@@ -2025,7 +2026,8 @@ class MainActivity : Activity() {
             "15m" to 1.0,
             "1h" to 1.35,
             "4h" to 1.7,
-            "1d" to 2.0
+            "1d" to 2.2,
+            "1w" to 2.8
         )
         val histories = timeframeCandles.toMap()
 
@@ -2087,10 +2089,9 @@ class MainActivity : Activity() {
             }
         }
 
-        // 1. Технические зоны: локальные экстремумы на всех пяти таймфреймах.
-        // Глубина поиска определяется фактически загруженной историей,
-        // а не искусственным ограничением в 8% от текущей цены.
-        for (timeframe in listOf("5m", "15m", "1h", "4h", "1d")) {
+        // 1. Технические зоны: локальные экстремумы от 5m до недельного графика.
+        // Недельные pivot дают многолетние исторические поддержки/сопротивления.
+        for (timeframe in listOf("5m", "15m", "1h", "4h", "1d", "1w")) {
             val history = histories[timeframe] ?: continue
             if (history.size < 7) continue
 
@@ -2235,8 +2236,9 @@ class MainActivity : Activity() {
         // Сохраняем позиции рангов: если ближней зоны нет, S1/R1
         // остаётся пустым, а средняя зона не маскируется под ближнюю.
         val nearLevel = chooseTier(setOf("5m", "15m", "1h"), 0.025, 1.8)
-        val mediumLevel = chooseTier(setOf("1h", "4h"), 0.10, 2.5)
-        val deepLevel = chooseTier(setOf("4h", "1d"), 0.25, 3.0)
+        val mediumLevel = chooseTier(setOf("1h", "4h", "1d"), 0.10, 2.5)
+        // Дальний уровень выбирается только из долгосрочной дневной/недельной структуры.
+        val deepLevel = chooseTier(setOf("1d", "1w"), 0.40, 3.0)
 
         return listOf(nearLevel, mediumLevel, deepLevel).map { candidate ->
             candidate?.let {
