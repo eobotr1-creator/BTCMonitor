@@ -111,8 +111,8 @@ class MainActivity : Activity() {
     private val levelStrengths = mutableMapOf<String, Int>()
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
     private val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
-    private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа", "48 часов")
-    private val forecastBarsAhead = listOf(3, 12, 48, 288, 576)
+    private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа")
+    private val forecastBarsAhead = listOf(3, 12, 48, 288)
 
     private val green = Color.rgb(0, 235, 90)
     private val red = Color.rgb(255, 35, 45)
