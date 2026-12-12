@@ -108,6 +108,10 @@ class MainActivity : Activity() {
     // Уровни фиксируются на 15 минут и не следуют за каждой новой ценой.
     @Volatile private var lastLevelCalculationBucket = -1L
     private val levelStrengths = mutableMapOf<String, Int>()
+    private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
+    private val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
+    private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа", "48 часов")
+    private val forecastBarsAhead = listOf(3, 12, 48, 288, 576)
 
     private val green = Color.rgb(0, 235, 90)
     private val red = Color.rgb(255, 35, 45)
@@ -448,18 +452,13 @@ class MainActivity : Activity() {
 
         chartView = CandleChartView(this)
 
-        // Компактные полноширинные строки: R1-R3 (отскок от поддержки),
-        // затем S1-S3 (отбой от сопротивления).
+        // R — вероятность роста, S — вероятность снижения на каждом горизонте.
         val levelsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(black)
             setPadding(dp(3), dp(2), dp(3), dp(2))
         }
-
-        val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа", "48 часов")
-        val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
-        val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
 
         fun makeLevelRow(
             name: String,
@@ -477,7 +476,7 @@ class MainActivity : Activity() {
 
             val label = TextView(this).apply {
                 text = "$name —"
-                textSize = 19.5f
+                textSize = 16.6f
                 setTextColor(labelColor)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER_VERTICAL
@@ -554,6 +553,8 @@ class MainActivity : Activity() {
             return row to label
         }
 
+        forecastPercentViews.clear()
+        forecastBarViews.clear()
         val r1Item = makeLevelRow("R1", green, green, red); r1View = r1Item.second
         val r2Item = makeLevelRow("R2", green, green, red); r2View = r2Item.second
         val r3Item = makeLevelRow("R3", green, green, red); r3View = r3Item.second
@@ -2170,6 +2171,74 @@ class MainActivity : Activity() {
             }
     }
 
+    /**
+     * Empirical directional estimate from historical touches of this exact level.
+     * S measures downside, R measures upside. Uses 5m price/volume history and
+     * hybrid level strength (technical chart plus aggregated order books).
+     * Returns null rather than inventing a percentage when sample size is small.
+     */
+    private fun calculateDirectionalProbability(
+        levelPrice: Double?,
+        isSupport: Boolean,
+        horizonIndex: Int,
+        levelStrength: Int?
+    ): Double? {
+        val level = levelPrice ?: return null
+        val price = currentPrice
+        if (!level.isFinite() || level <= 0.0 || price <= 0.0) return null
+
+        val history = timeframeCandles["5m"] ?: return null
+        val barsAhead = forecastBarsAhead.getOrNull(horizonIndex) ?: return null
+        if (history.size <= barsAhead + 20) return null
+
+        val averageVolume = history.map { it.volume }.filter { it > 0.0 }.average()
+        val tolerance = 0.0015
+        var weightedSuccess = 0.0
+        var totalWeight = 0.0
+        var samples = 0
+
+        for (i in 2 until history.size - barsAhead) {
+            val touch = history[i]
+            val touched = touch.low <= level * (1.0 + tolerance) &&
+                touch.high >= level * (1.0 - tolerance)
+            if (!touched || touch.close <= 0.0) continue
+
+            val future = history[i + barsAhead].close
+            if (future <= 0.0) continue
+            val move = (future - touch.close) / touch.close
+            val success = if (isSupport) move < -0.0004 else move > 0.0004
+            val volumeWeight = if (averageVolume > 0.0 && touch.volume > 0.0) {
+                (touch.volume / averageVolume).coerceIn(0.5, 2.5)
+            } else 1.0
+            if (success) weightedSuccess += volumeWeight
+            totalWeight += volumeWeight
+            samples++
+        }
+
+        if (samples < 3 || totalWeight <= 0.0) return null
+
+        val observed = weightedSuccess / totalWeight * 100.0
+        val strengthPrior = 50.0 + ((levelStrength ?: 50) - 50) * 0.20
+        val confidence = samples.toDouble() / (samples + 4.0)
+        var probability = strengthPrior * (1.0 - confidence) + observed * confidence
+
+        val recent = history.takeLast(48)
+        val recentVolatility = if (recent.size >= 2) {
+            recent.zipWithNext().mapNotNull { (a, b) ->
+                if (a.close > 0.0) kotlin.math.abs(b.close - a.close) / a.close else null
+            }.average().takeIf { it.isFinite() && it > 0.0 } ?: 0.001
+        } else 0.001
+
+        val distance = kotlin.math.abs(price - level) / level
+        val distanceScale = (
+            recentVolatility * kotlin.math.sqrt(barsAhead.toDouble()) * 2.5
+        ).coerceAtLeast(0.001)
+        val proximity = kotlin.math.exp(-distance / distanceScale).coerceIn(0.15, 1.0)
+        probability = 50.0 + (probability - 50.0) * proximity
+
+        return probability.coerceIn(1.0, 99.0)
+    }
+
     private fun showSupportResistance(
         levels: PriceLevels
     ) {
@@ -2182,8 +2251,34 @@ class MainActivity : Activity() {
         setLevelText(r1View, "R1", levels.r1, green)
         setLevelText(r2View, "R2", levels.r2, green)
         setLevelText(r3View, "R3", levels.r3, green)
-        // Вероятности реакции пока показываются как «—»:
-        // они не подменяются эвристической силой уровня.
+
+        val levelPrices = mapOf(
+            "S1" to levels.s1, "S2" to levels.s2, "S3" to levels.s3,
+            "R1" to levels.r1, "R2" to levels.r2, "R3" to levels.r3
+        )
+        val levelIsSupport = mapOf(
+            "S1" to true, "S2" to true, "S3" to true,
+            "R1" to false, "R2" to false, "R3" to false
+        )
+        for ((name, levelPrice) in levelPrices) {
+            val support = levelIsSupport[name] ?: continue
+            val percentages = forecastPercentViews[name] ?: continue
+            val bars = forecastBarViews[name] ?: continue
+            for (index in forecastHorizons.indices) {
+                val probability = calculateDirectionalProbability(
+                    levelPrice, support, index, levelStrengths[name]
+                )
+                percentages.getOrNull(index)?.apply {
+                    text = probability?.let { "${it.toInt()}%" } ?: "—"
+                    setTextColor(
+                        if (probability == null) Color.LTGRAY
+                        else if (support) red else green
+                    )
+                }
+                bars.getOrNull(index)?.setProbability(probability?.toFloat())
+            }
+        }
+
         chartView.setLevels(
             levels.s1,
             levels.s2,
