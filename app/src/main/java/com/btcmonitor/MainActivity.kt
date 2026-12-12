@@ -455,7 +455,7 @@ class MainActivity : Activity() {
         chartView = CandleChartView(this)
         // Смещаем весь визуальный блок вниз на 5 мм (около 19 dp).
         // Нижний свободный участок уменьшается на ту же величину.
-        chartView.translationY = dp(19)
+        chartView.translationY = dp(19).toFloat()
         // Сжимаем график на 5% сверху, сохраняя нижнюю границу на прежнем месте.
         chartView.post {
             chartView.pivotY = chartView.height.toFloat()
@@ -469,7 +469,7 @@ class MainActivity : Activity() {
             setBackgroundColor(black)
             setPadding(0, dp(2), 0, dp(2))
         }
-        levelsPanel.translationY = dp(19)
+        levelsPanel.translationY = dp(19).toFloat()
 
         fun makeLevelRow(
             name: String,
