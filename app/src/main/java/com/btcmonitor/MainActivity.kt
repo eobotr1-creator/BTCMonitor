@@ -2853,6 +2853,9 @@ private class CandleChartView(
     private var offsetFromLatest = 0f
     private val minVisibleCount = 15f
     private val maxVisibleCount = 2016f
+    // Левая граница свечного поля выровнена по началу первой белой цены под R1.
+    // Правая граница остаётся без изменений.
+    private val plotLeftInset = 20f
     private val rightCandleGap = 38f
 
     private fun nicePriceStep(rawStep: Double): Double {
@@ -2912,7 +2915,7 @@ private class CandleChartView(
             ): Boolean {
                 if (values.isEmpty()) return false
 
-                val plotLeft = dp(5f)
+                val plotLeft = dp(plotLeftInset)
                 val plotRight = width - dp(54f) - dp(rightCandleGap)
                 val plotWidth = plotRight - plotLeft
                 if (plotWidth <= 0f) return false
@@ -2965,7 +2968,7 @@ private class CandleChartView(
                 if (scaleDetector.isInProgress) return true
 
                 val plotWidth =
-                    width - dp(54f) - dp(rightCandleGap)
+                    width - dp(plotLeftInset) - dp(54f) - dp(rightCandleGap)
 
                 val step = plotWidth / visibleCount.coerceAtLeast(1f)
 
@@ -3011,7 +3014,7 @@ private class CandleChartView(
         // Нижняя часть графика обрезается сразу под нижней ценовой подписью.
         // Виртуальная высота сохраняет прежний масштаб свечей и ценовой шкалы.
         val renderHeight = height.toFloat()
-        val left = dp(5f)
+        val left = dp(plotLeftInset)
         val top = dp(8f)
         val right = width - dp(54f)
         val bottom = renderHeight - dp(35f)
