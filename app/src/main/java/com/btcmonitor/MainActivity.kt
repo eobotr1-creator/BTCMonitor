@@ -437,45 +437,114 @@ class MainActivity : Activity() {
 
         chartView = CandleChartView(this)
 
+        // Компактные полноширинные строки: R1-R3 (отскок от поддержки),
+        // затем S1-S3 (отбой от сопротивления).
         val levelsPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(black)
             setPadding(dp(3), dp(2), dp(3), dp(2))
         }
 
-        val leftLevels = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+        val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа", "48 часов")
+        val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
+        val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
+
+        fun makeLevelRow(
+            name: String,
+            labelColor: Int,
+            firstScenarioColor: Int,
+            secondScenarioColor: Int
+        ): Pair<LinearLayout, TextView> {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(2), 0, dp(2), 0)
+            }
+
+            val label = TextView(this).apply {
+                text = "$name   —"
+                textSize = 12.5f
+                setTextColor(labelColor)
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER_VERTICAL
+                setSingleLine(true)
+                setPadding(dp(1), 0, 0, 0)
+            }
+            row.addView(label, LinearLayout.LayoutParams(-1, dp(15)))
+
+            val columns = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val percentages = mutableListOf<TextView>()
+            val bars = mutableListOf<ProbabilityBarView>()
+
+            forecastHorizons.forEach { horizon ->
+                val column = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(1), 0, dp(1), 0)
+                }
+
+                val percent = TextView(this).apply {
+                    text = "—"
+                    textSize = 8.5f
+                    setTextColor(Color.LTGRAY)
+                    gravity = Gravity.CENTER
+                    setSingleLine(true)
+                }
+
+                val bar = ProbabilityBarView(
+                    this,
+                    firstScenarioColor,
+                    secondScenarioColor
+                )
+
+                val time = TextView(this).apply {
+                    text = horizon
+                    textSize = 7.5f
+                    setTextColor(Color.rgb(175, 175, 175))
+                    gravity = Gravity.CENTER
+                    setSingleLine(true)
+                }
+
+                column.addView(percent, LinearLayout.LayoutParams(-1, dp(10)))
+                column.addView(
+                    bar,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        dp(4)
+                    ).apply {
+                        topMargin = dp(1)
+                        bottomMargin = dp(1)
+                    }
+                )
+                column.addView(time, LinearLayout.LayoutParams(-1, dp(10)))
+                columns.addView(
+                    column,
+                    LinearLayout.LayoutParams(0, dp(22), 1f)
+                )
+                percentages.add(percent)
+                bars.add(bar)
+            }
+
+            row.addView(columns, LinearLayout.LayoutParams(-1, dp(22)))
+            forecastPercentViews[name] = percentages
+            forecastBarViews[name] = bars
+            return row to label
         }
 
-        val rightLevels = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-        }
+        val r1Item = makeLevelRow("R1", green, green, red); r1View = r1Item.second
+        val r2Item = makeLevelRow("R2", green, green, red); r2View = r2Item.second
+        val r3Item = makeLevelRow("R3", green, green, red); r3View = r3Item.second
+        val s1Item = makeLevelRow("S1", red, red, green); s1View = s1Item.second
+        val s2Item = makeLevelRow("S2", red, red, green); s2View = s2Item.second
+        val s3Item = makeLevelRow("S3", red, red, green); s3View = s3Item.second
 
-        fun makeLevelItem(name: String, color: Int): Pair<LinearLayout, TextView> {
-            val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(3), 0, dp(3), 0) }
-            val label = TextView(this).apply { text = "$name   —"; textSize = 14.5f; setTextColor(color); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER_VERTICAL; setSingleLine(true); setPadding(dp(2), 0, 0, 0) }
-            val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progress = 0; progressTintList = android.content.res.ColorStateList.valueOf(color); progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(55, 55, 55)) }
-            val percent = TextView(this).apply { text = "—"; textSize = 8.5f; setTextColor(Color.LTGRAY); gravity = Gravity.END or Gravity.CENTER_VERTICAL }
-            val bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; addView(bar, LinearLayout.LayoutParams(0, dp(5), 1f)); addView(percent, LinearLayout.LayoutParams(dp(34), dp(12))) }
-            container.addView(label, LinearLayout.LayoutParams(-1, dp(18))); container.addView(bottomRow, LinearLayout.LayoutParams(-1, dp(12)))
-            strengthBars[name] = bar; strengthLabels[name] = percent
-            return container to label
+        listOf(r1Item, r2Item, r3Item, s1Item, s2Item, s3Item).forEach { item ->
+            levelsPanel.addView(item.first, LinearLayout.LayoutParams(-1, dp(41)))
         }
-        val s1Item = makeLevelItem("S1", red); s1View = s1Item.second
-        val s2Item = makeLevelItem("S2", red); s2View = s2Item.second
-        val s3Item = makeLevelItem("S3", red); s3View = s3Item.second
-        val r1Item = makeLevelItem("R1", green); r1View = r1Item.second
-        val r2Item = makeLevelItem("R2", green); r2View = r2Item.second
-        val r3Item = makeLevelItem("R3", green); r3View = r3Item.second
-        listOf(s1Item.first, s2Item.first, s3Item.first).forEach { leftLevels.addView(it, LinearLayout.LayoutParams(-1, dp(31))) }
-        listOf(r1Item.first, r2Item.first, r3Item.first).forEach { rightLevels.addView(it, LinearLayout.LayoutParams(-1, dp(31))) }
-        val separator = View(this).apply { setBackgroundColor(Color.rgb(130, 130, 145)) }
-        levelsPanel.addView(leftLevels, LinearLayout.LayoutParams(0, dp(96), 1f))
-        levelsPanel.addView(separator, LinearLayout.LayoutParams(dp(1), dp(92)))
-        levelsPanel.addView(rightLevels, LinearLayout.LayoutParams(0, dp(96), 1f))
         root.addView(
             header,
             LinearLayout.LayoutParams(
@@ -521,7 +590,7 @@ class MainActivity : Activity() {
             levelsPanel,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(100)
+                dp(252)
             )
         )
 
@@ -2059,12 +2128,8 @@ class MainActivity : Activity() {
         setLevelText(r1View, "R1", levels.r1, green)
         setLevelText(r2View, "R2", levels.r2, green)
         setLevelText(r3View, "R3", levels.r3, green)
-        listOf("S1", "S2", "S3", "R1", "R2", "R3").forEach { key ->
-            val value = levelStrengths[key]
-            strengthBars[key]?.progress = value ?: 0
-            strengthLabels[key]?.text = if (value != null) "${value}%" else "—"
-        }
-
+        // Вероятности реакции пока показываются как «—»:
+        // они не подменяются эвристической силой уровня.
         chartView.setLevels(
             levels.s1,
             levels.s2,
@@ -2245,6 +2310,62 @@ private data class PriceLevels(
     val r2: Double? = null,
     val r3: Double? = null
 )
+
+private class ProbabilityBarView(
+    context: android.content.Context,
+    private val firstColor: Int,
+    private val secondColor: Int
+) : View(context) {
+
+    private val density = resources.displayMetrics.density
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(55, 55, 55)
+        style = Paint.Style.FILL
+    }
+    private val firstPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = firstColor
+        style = Paint.Style.FILL
+    }
+    private val secondPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = secondColor
+        style = Paint.Style.FILL
+    }
+
+    // null means that there is not enough validated history yet.
+    private var probability: Float? = null
+
+    fun setProbability(value: Float?) {
+        probability = value?.coerceIn(0f, 100f)
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val radius = height / 2f
+        val bounds = RectF(0f, 0f, width.toFloat(), height.toFloat())
+        canvas.drawRoundRect(bounds, radius, radius, trackPaint)
+
+        val value = probability ?: return
+        val splitX = width * value / 100f
+        if (splitX > 0f) {
+            canvas.drawRoundRect(
+                RectF(0f, 0f, splitX, height.toFloat()),
+                radius,
+                radius,
+                firstPaint
+            )
+        }
+        if (splitX < width) {
+            canvas.drawRect(
+                splitX,
+                0f,
+                width.toFloat(),
+                height.toFloat(),
+                secondPaint
+            )
+        }
+    }
+}
 
 private class CandleChartView(
     context: android.content.Context
@@ -2427,10 +2548,13 @@ private class CandleChartView(
         super.onDraw(canvas)
         canvas.drawColor(Color.BLACK)
 
+        // Нижние 121 dp графика обрезаются по нижней ценовой отметке.
+        // Виртуальная высота сохраняет прежний масштаб свечей и ценовой шкалы.
+        val renderHeight = height + dp(121f)
         val left = dp(5f)
         val top = dp(8f)
         val right = width - dp(78f)
-        val bottom = height - dp(35f)
+        val bottom = renderHeight - dp(35f)
 
         if (right <= left || bottom <= top) return
 
@@ -2438,7 +2562,7 @@ private class CandleChartView(
             canvas.drawText(
                 "Загрузка свечей Binance...",
                 left + dp(10f),
-                height / 2f,
+                renderHeight / 2f,
                 axisPaint
             )
             return
