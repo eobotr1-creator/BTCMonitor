@@ -590,7 +590,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
-                0.8f
+                1.0f
             )
         )
 
@@ -598,7 +598,7 @@ class MainActivity : Activity() {
             View(this),
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(12)
+                dp(6)
             )
         )
 
@@ -615,7 +615,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
-                0.2f
+                0f
             )
         )
 
@@ -2445,7 +2445,7 @@ private class CandleChartView(
 
     private val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = dp(12f)
+        textSize = dp(13.5f)
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
     }
@@ -2687,8 +2687,8 @@ private class CandleChartView(
                 linePaint
             )
 
-            val labelWidth = dp(31f)
-            val labelHeight = dp(19f)
+            val labelWidth = dp(35f)
+            val labelHeight = dp(22f)
 
             tagPaint.color = color
 
@@ -2720,7 +2720,7 @@ private class CandleChartView(
             )
 
             val tagWidth = dp(72f)
-            val tagHeight = dp(19f)
+            val tagHeight = dp(22f)
 
             val priceRect = RectF(
                 right + dp(3f),
