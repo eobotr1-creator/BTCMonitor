@@ -1943,8 +1943,12 @@ class MainActivity : Activity() {
             val resistances = buildHybridLevels(asks, isSupport = false, current = price)
 
             levelStrengths.clear()
-            supports.forEachIndexed { index, info -> levelStrengths["S${index + 1}"] = info.strengthPercent }
-            resistances.forEachIndexed { index, info -> levelStrengths["R${index + 1}"] = info.strengthPercent }
+            supports.forEachIndexed { index, info ->
+                if (info != null) levelStrengths["S${index + 1}"] = info.strengthPercent
+            }
+            resistances.forEachIndexed { index, info ->
+                if (info != null) levelStrengths["R${index + 1}"] = info.strengthPercent
+            }
             activePriceLevels = PriceLevels(
                 s1 = supports.getOrNull(0)?.price,
                 s2 = supports.getOrNull(1)?.price,
@@ -1995,7 +1999,7 @@ class MainActivity : Activity() {
         bands: List<LiquidityBand>,
         isSupport: Boolean,
         current: Double
-    ): List<HybridLevelInfo> {
+    ): List<HybridLevelInfo?> {
         val candidates = mutableListOf<HybridLevelCandidate>()
         val frameWeights = mapOf(
             "5m" to 0.7,
@@ -2199,33 +2203,33 @@ class MainActivity : Activity() {
             }?.also { selected.add(it) }
         }
 
-        // S1/R1: локальная структура 5m–1h.
-        chooseTier(setOf("5m", "15m", "1h"), 0.025, 1.8)
-        // S2/R2: среднесрочные swing-зоны 1h–4h.
-        chooseTier(setOf("1h", "4h"), 0.10, 2.5)
-        // S3/R3: глубокие зоны 4h–1d, с приоритетом долгой истории
-        // и межтаймфреймового подтверждения.
-        chooseTier(setOf("4h", "1d"), 0.25, 3.0)
+        // Сохраняем позиции рангов: если ближней зоны нет, S1/R1
+        // остаётся пустым, а средняя зона не маскируется под ближнюю.
+        val nearLevel = chooseTier(setOf("5m", "15m", "1h"), 0.025, 1.8)
+        val mediumLevel = chooseTier(setOf("1h", "4h"), 0.10, 2.5)
+        val deepLevel = chooseTier(setOf("4h", "1d"), 0.25, 3.0)
 
-        return selected.map { candidate ->
-            val timeframeBonus = candidate.timeframes.size * 3.0
-            val strength = (
-                100.0 * (1.0 - Math.exp(-candidate.score / 34.0)) +
-                    timeframeBonus
-                ).toInt().coerceIn(1, 99)
+        return listOf(nearLevel, mediumLevel, deepLevel).map { candidate ->
+            candidate?.let {
+                val timeframeBonus = it.timeframes.size * 3.0
+                val strength = (
+                    100.0 * (1.0 - Math.exp(-it.score / 34.0)) +
+                        timeframeBonus
+                    ).toInt().coerceIn(1, 99)
 
-            HybridLevelInfo(
-                price = candidate.price,
-                source = when {
-                    candidate.hasTechnical && candidate.hasLiquidity -> "ГРАФИК + СТАКАН"
-                    candidate.hasLiquidity -> "СТАКАНЫ"
-                    else -> "ТОЛЬКО ГРАФИК"
-                },
-                touches = candidate.touches,
-                liquidityUsd = candidate.totalUsd,
-                score = candidate.score,
-                strengthPercent = strength
-            )
+                HybridLevelInfo(
+                    price = it.price,
+                    source = when {
+                        it.hasTechnical && it.hasLiquidity -> "ГРАФИК + СТАКАН"
+                        it.hasLiquidity -> "СТАКАНЫ"
+                        else -> "ТОЛЬКО ГРАФИК"
+                    },
+                    touches = it.touches,
+                    liquidityUsd = it.totalUsd,
+                    score = it.score,
+                    strengthPercent = strength
+                )
+            }
         }
     }
 
