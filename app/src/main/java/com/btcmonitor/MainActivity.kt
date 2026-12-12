@@ -486,7 +486,7 @@ class MainActivity : Activity() {
                 includeFontPadding = false
                 setPadding(dp(1), 0, dp(2), 0)
             }
-            row.addView(label, LinearLayout.LayoutParams(dp(78), dp(42)))
+            row.addView(label, LinearLayout.LayoutParams(dp(70), dp(42)))
 
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -549,7 +549,7 @@ class MainActivity : Activity() {
             row.addView(
                 columns,
                 LinearLayout.LayoutParams(0, dp(42), 1f).apply {
-                    marginStart = dp(4)
+                    marginStart = dp(0)
                 }
             )
             forecastPercentViews[name] = percentages
@@ -601,12 +601,23 @@ class MainActivity : Activity() {
             )
         )
 
+        // Верхний свободный участок забирает 5% высоты области графика.
+        // Вес графика 0.95 сохраняет его нижнюю границу на прежнем месте.
+        root.addView(
+            View(this),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                0.05f
+            )
+        )
+
         root.addView(
             chartView,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
-                1.0f
+                0.95f
             )
         )
 
