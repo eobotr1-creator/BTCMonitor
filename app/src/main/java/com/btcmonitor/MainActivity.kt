@@ -23,6 +23,7 @@ import android.provider.Settings
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -182,6 +183,12 @@ class MainActivity : Activity() {
 
         styled.setSpan(
             ForegroundColorSpan(white),
+            label.length,
+            fullText.length,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+        styled.setSpan(
+            RelativeSizeSpan(0.5f),
             label.length,
             fullText.length,
             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -478,7 +485,7 @@ class MainActivity : Activity() {
                 includeFontPadding = false
                 setPadding(dp(1), 0, dp(3), 0)
             }
-            row.addView(label, LinearLayout.LayoutParams(dp(110), dp(42)))
+            row.addView(label, LinearLayout.LayoutParams(dp(90), dp(42)))
 
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
