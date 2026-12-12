@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -2489,15 +2490,12 @@ private data class PriceLevels(
 
 private class ProbabilityBarView(
     context: android.content.Context,
+    // Для R: firstColor = зелёный, secondColor = красный.
+    // Для S: firstColor = красный, secondColor = зелёный.
     private val firstColor: Int,
     private val secondColor: Int
 ) : View(context) {
 
-    private val density = resources.displayMetrics.density
-    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(55, 55, 55)
-        style = Paint.Style.FILL
-    }
     private val firstPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = firstColor
         style = Paint.Style.FILL
@@ -2506,8 +2504,9 @@ private class ProbabilityBarView(
         color = secondColor
         style = Paint.Style.FILL
     }
+    private val clipPath = Path()
 
-    // null means that there is not enough validated history yet.
+    // null означает, что проверенной статистики пока недостаточно.
     private var probability: Float? = null
 
     fun setProbability(value: Float?) {
@@ -2517,22 +2516,32 @@ private class ProbabilityBarView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val radius = height / 2f
-        val bounds = RectF(0f, 0f, width.toFloat(), height.toFloat())
-        canvas.drawRoundRect(bounds, radius, radius, trackPaint)
+        if (width <= 0 || height <= 0) return
 
-        // Пока нет проверенной статистики вероятности, показываем
-        // нейтральное цветовое разделение 50/50, а не серую пустую полосу.
-        // Процент остаётся «—», чтобы не выдавать заглушку за прогноз.
+        // Скругляем только внешние края всей полоски.
+        // Внутри всегда два чистых сплошных цвета без градиента.
+        val bounds = RectF(0f, 0f, width.toFloat(), height.toFloat())
+        clipPath.reset()
+        clipPath.addRoundRect(
+            bounds,
+            height / 2f,
+            height / 2f,
+            Path.Direction.CW
+        )
+
+        val saveCount = canvas.save()
+        canvas.clipPath(clipPath)
+
+        // Значение процента задаёт долю первого цвета.
+        // R: зелёный растёт от 0% к 100%, красный уменьшается.
+        // S: красный растёт от 0% к 100%, зелёный уменьшается.
+        // Пока данных недостаточно, сохраняем прежнее отображение 50/50,
+        // а надпись процента остаётся «—».
         val value = probability ?: 50f
         val splitX = width * value / 100f
+
         if (splitX > 0f) {
-            canvas.drawRoundRect(
-                RectF(0f, 0f, splitX, height.toFloat()),
-                radius,
-                radius,
-                firstPaint
-            )
+            canvas.drawRect(0f, 0f, splitX, height.toFloat(), firstPaint)
         }
         if (splitX < width) {
             canvas.drawRect(
@@ -2543,6 +2552,8 @@ private class ProbabilityBarView(
                 secondPaint
             )
         }
+
+        canvas.restoreToCount(saveCount)
     }
 }
 
