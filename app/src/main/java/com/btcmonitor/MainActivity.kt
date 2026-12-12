@@ -105,7 +105,7 @@ class MainActivity : Activity() {
     private val levelCandles = mutableListOf<Candle>()
     private val timeframeCandles = ConcurrentHashMap<String, List<Candle>>()
     @Volatile private var timeframeRequestGeneration = 0
-    private val requiredLevelTimeframes = setOf("5m", "15m", "1h", "4h", "1d")
+    private val requiredLevelTimeframes = setOf("1m", "5m", "15m", "1h", "4h", "1d")
     // Уровни фиксируются на 15 минут и не следуют за каждой новой ценой.
     @Volatile private var lastLevelCalculationBucket = -1L
     private val levelStrengths = mutableMapOf<String, Int>()
@@ -1506,7 +1506,7 @@ class MainActivity : Activity() {
         val frames = listOf(
             // Отдельная минутная история нужна для независимого прогноза на 15 минут.
             "1m" to 1000,
-            "5m" to 240,
+            "5m" to 1000,
             "15m" to 192,
             "1h" to 336,
             "4h" to 360,
@@ -1934,7 +1934,7 @@ class MainActivity : Activity() {
 
             if (!timeframeCandles.keys.containsAll(requiredLevelTimeframes)) {
                 liquidityFeedDiagnostics =
-                    "Ожидание свечей: загружено ${timeframeCandles.keys.intersect(requiredLevelTimeframes).size}/5 таймфреймов"
+                    "Ожидание свечей: загружено ${timeframeCandles.keys.intersect(requiredLevelTimeframes).size}/6 таймфреймов"
                 return
             }
 
@@ -2347,10 +2347,7 @@ class MainActivity : Activity() {
         // Не подменяем отсутствующую историю другим таймфреймом:
         // иначе горизонты снова начнут считать одно и то же.
         val timeframe = forecastTimeframes.getOrNull(horizonIndex) ?: return null
-        val history = when (timeframe) {
-            "5m" -> candles.toList()
-            else -> timeframeCandles[timeframe]?.toList() ?: return null
-        }
+        val history = timeframeCandles[timeframe]?.toList() ?: return null
         val barsAhead = forecastBarsAhead.getOrNull(horizonIndex) ?: return null
         if (history.size <= barsAhead + 20) return null
 
