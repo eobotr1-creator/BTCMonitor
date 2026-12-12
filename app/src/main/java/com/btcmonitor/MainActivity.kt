@@ -174,9 +174,11 @@ class MainActivity : Activity() {
         value: Double?,
         labelColor: Int
     ) {
-        val label = "$name "
-        val fullText = label + formatPrice(value)
+        val label = name
+        val price = formatPrice(value)
+        val fullText = "$label\n$price"
         val styled = SpannableString(fullText)
+        val priceStart = label.length + 1
 
         styled.setSpan(
             ForegroundColorSpan(labelColor),
@@ -187,13 +189,13 @@ class MainActivity : Activity() {
 
         styled.setSpan(
             ForegroundColorSpan(white),
-            label.length,
+            priceStart,
             fullText.length,
             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
         )
         styled.setSpan(
             RelativeSizeSpan(0.5f),
-            label.length,
+            priceStart,
             fullText.length,
             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
         )
@@ -479,12 +481,12 @@ class MainActivity : Activity() {
                 textSize = 16.6f
                 setTextColor(labelColor)
                 typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER_VERTICAL
-                setSingleLine(true)
+                gravity = Gravity.CENTER
+                setSingleLine(false)
                 includeFontPadding = false
-                setPadding(dp(1), 0, dp(3), 0)
+                setPadding(dp(1), 0, dp(2), 0)
             }
-            row.addView(label, LinearLayout.LayoutParams(dp(90), dp(42)))
+            row.addView(label, LinearLayout.LayoutParams(dp(78), dp(42)))
 
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -546,7 +548,9 @@ class MainActivity : Activity() {
 
             row.addView(
                 columns,
-                LinearLayout.LayoutParams(0, dp(42), 1f)
+                LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                    marginStart = dp(4)
+                }
             )
             forecastPercentViews[name] = percentages
             forecastBarViews[name] = bars
@@ -593,7 +597,7 @@ class MainActivity : Activity() {
             View(this),
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(10)
+                dp(16)
             )
         )
 
