@@ -2427,6 +2427,23 @@ class MainActivity : Activity() {
             listOf("1d", "1w").forEach { frame -> frames[frame]?.let { pivots(venue, frame, it) } }
         }
 
+        // Глубина S3 адаптируется к текущей недельной волатильности BTC.
+        // Используем диапазон недельных свечей нескольких бирж, а не фиксированный
+        // процент от цены. Верхний предел не позволяет выбирать экстремумы из
+        // далёких исторических циклов.
+        val weeklyVolatilitySamples = mutableListOf<Double>()
+        (timeframeCandles["1w"]?.let { listOf(it) } ?: emptyList<List<Candle>>())
+            .plus(crossExchangeCandles.values.mapNotNull { it["1w"] })
+            .forEach { history ->
+                history.takeLast(12).forEach { candle ->
+                    val pct = (candle.high - candle.low) / candle.close.coerceAtLeast(0.00000001)
+                    if (pct.isFinite() && pct > 0.0) weeklyVolatilitySamples.add(pct)
+                }
+            }
+        val weeklyVolatility = weeklyVolatilitySamples.average()
+            .takeIf { it.isFinite() && it > 0.0 } ?: 0.06
+        val s3MaxDistancePct = (weeklyVolatility * 3.0).coerceIn(0.12, 0.25)
+
         fun select(support: Boolean): List<Pair<String, Cluster>> {
             val sorted = candidates.filter { it.support == support }.sortedBy { it.price }
             val clusters = mutableListOf<Cluster>()
@@ -2439,17 +2456,45 @@ class MainActivity : Activity() {
             val labels = if (support) listOf("S1", "S2", "S3") else listOf("R1", "R2", "R3")
             val used = mutableSetOf<Cluster>()
             val result = mutableListOf<Pair<String, Cluster>>()
-            // Каждая позиция имеет собственный масштаб: ближайший, средний, глубокий.
-            listOf(0.0 to 0.025, 0.025 to 0.12, 0.12 to 10.0).forEachIndexed { idx, band ->
-                val best = ordered.filter { it !in used &&
-                    kotlin.math.abs(it.price - price) / price >= band.first &&
-                    kotlin.math.abs(it.price - price) / price < band.second
-                }.maxByOrNull { it.score * (1.0 + it.items.map { x -> x.source }.distinct().size * 0.25) }
-                if (best != null) { used.add(best); result.add(labels[idx] to best) }
+            // S1/S2 и R1/R2/R3 сохраняют прежние диапазоны выбора.
+            val bands = if (support) {
+                listOf(0.0 to 0.025, 0.025 to 0.12, 0.12 to s3MaxDistancePct)
+            } else {
+                listOf(0.0 to 0.025, 0.025 to 0.12, 0.12 to 10.0)
             }
-            ordered.filter { it !in used }.forEach { if (result.size < 3) {
-                val label = labels[result.size]; used.add(it); result.add(label to it)
-            } }
+            bands.forEachIndexed { idx, band ->
+                val eligible = ordered.filter { cluster ->
+                    if (cluster in used) return@filter false
+                    val distance = kotlin.math.abs(cluster.price - price) / price
+                    if (distance < band.first || distance >= band.second) return@filter false
+                    if (support && idx == 2) {
+                        val hasWeeklyOrMonthlyStructure = cluster.items.any {
+                            it.frame == "1w" || it.frame == "1M"
+                        }
+                        val hasIndependentConfirmation =
+                            cluster.items.size >= 2 ||
+                                cluster.items.map { it.source }.distinct().size >= 2
+                        hasWeeklyOrMonthlyStructure && hasIndependentConfirmation
+                    } else true
+                }
+                val best = eligible.maxByOrNull {
+                    it.score * (1.0 + it.items.map { x -> x.source }.distinct().size * 0.25)
+                }
+                if (best != null) {
+                    used.add(best)
+                    result.add(labels[idx] to best)
+                }
+            }
+            // Не заполняем отсутствующий S3 произвольным далёким экстремумом.
+            // Для остальных уровней сохраняем прежнее резервное заполнение.
+            ordered.filter { it !in used }.forEach {
+                val canFill = result.size < 3 && !(support && result.size >= 2)
+                if (canFill) {
+                    val label = labels[result.size]
+                    used.add(it)
+                    result.add(label to it)
+                }
+            }
             return result.sortedBy { labels.indexOf(it.first) }
         }
 
