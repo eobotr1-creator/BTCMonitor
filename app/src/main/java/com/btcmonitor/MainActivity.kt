@@ -178,6 +178,13 @@ class MainActivity : Activity() {
     // Уровни фиксируются на 15 минут и не следуют за каждой новой ценой.
     @Volatile private var lastLevelCalculationBucket = -1L
     private val levelStrengths = ConcurrentHashMap<String, Int>()
+
+    // Контрольный рыночный пример пользователя. Это эталон для аудита алгоритма,
+    // а не жёсткие торговые цели: эти цены никогда не подмешиваются в расчёт уровней.
+    private val controlReferenceLevels = mapOf(
+        "R1" to 47956.78, "R2" to 48442.11, "R3" to 58310.58,
+        "S1" to 47499.40, "S2" to 46738.90, "S3" to 41959.55
+    )
     // Последний набор уровней и свежий снимок объединённых стаканов.
     @Volatile private var activePriceLevels = PriceLevels()
     @Volatile private var latestBidBands: List<LiquidityBand> = emptyList()
@@ -2761,7 +2768,11 @@ class MainActivity : Activity() {
                     else cluster.price >= previous.price + gap
             }
 
-            fun nearestEligible(previous: Cluster?, deepOnly: Boolean = false): Cluster? {
+            fun nearestEligible(
+                previous: Cluster?,
+                deepOnly: Boolean = false,
+                preferredTier: String? = null
+            ): Cluster? {
                 return ordered.asSequence()
                     .filter { it !in used && isFarEnough(it, previous) }
                     .filter { cluster ->
@@ -2773,22 +2784,40 @@ class MainActivity : Activity() {
                             hasLongTermStructure && confirmed(cluster) &&
                                 distance >= 0.12 && distance <= s3MaxDistancePct
                         } else {
-                            // Для S1/S2 и R1/R2 доступны все масштабы.
-                            // Одиночный слабый шум не проходит; подтверждённая
-                            // зона либо достаточно весомый независимый сигнал проходит.
                             confirmed(cluster) || cluster.score >= 1.5
+                        }
+                    }
+                    .filter { cluster ->
+                        if (preferredTier == null) return@filter true
+                        // CoinLore публикует агрегированные уровни нескольких ТФ,
+                        // поэтому его свежие подтверждённые зоны допустимы в обоих слоях.
+                        val hasCoinLore = cluster.items.any { it.source == "CoinLore" }
+                        when (preferredTier) {
+                            "near" -> hasCoinLore || cluster.items.any {
+                                it.frame in setOf("1m", "5m", "15m", "1h")
+                            }
+                            "medium" -> hasCoinLore || cluster.items.any {
+                                it.frame in setOf("4h", "1d", "1w", "1M")
+                            }
+                            else -> true
                         }
                     }
                     .minByOrNull { kotlin.math.abs(it.price - price) }
             }
 
-            val first = nearestEligible(null)
+            // S1/R1 сначала ищутся в ближней структуре. Если в ней нет
+            // подтверждённой зоны, алгоритм использует лучший доступный кандидат.
+            val first = nearestEligible(null, preferredTier = "near")
+                ?: nearestEligible(null)
             if (first != null) {
                 used.add(first)
                 result.add(labels[0] to first)
             }
 
-            val second = nearestEligible(first)
+            // S2/R2 в первую очередь отражают среднесрочную структуру 4h/1d
+            // и старше, а не второй близкий внутридневной экстремум.
+            val second = nearestEligible(first, preferredTier = "medium")
+                ?: nearestEligible(first)
             if (second != null) {
                 used.add(second)
                 result.add(labels[1] to second)
@@ -2890,6 +2919,32 @@ class MainActivity : Activity() {
         builder.append("Биржи стаканов: ").append(liquidityVenueDiagnostics).append("\n")
         builder.append("История свечей: Binance + ").append(crossExchangeStatus).append("\n")
         builder.append("Методы подтверждения: Full Swing (свинги 2+2), Classic Pivot Points (по предыдущим закрытым дневным/недельным свечам).\n\n")
+
+        // Сопоставление с контрольным примером помогает видеть качество модели,
+        // но не влияет на выбор цены, вес кандидатов или итоговые уровни.
+        builder.append("КОНТРОЛЬНЫЙ ПРИМЕР (эталон, не торговые цели):\n")
+        names.forEach { name ->
+            val reference = controlReferenceLevels[name] ?: return@forEach
+            val actual = when (name) {
+                "R1" -> levels.r1
+                "R2" -> levels.r2
+                "R3" -> levels.r3
+                "S1" -> levels.s1
+                "S2" -> levels.s2
+                else -> levels.s3
+            }
+            val deviation = actual?.let { (it - reference) / reference * 100.0 }
+            builder.append(name).append(" эталон ").append(formatPrice(reference))
+                .append(" | расчёт ").append(formatPrice(actual))
+            if (deviation != null) {
+                builder.append(" | отклонение ")
+                    .append(String.format(Locale.US, "%+.2f%%", deviation))
+            } else {
+                builder.append(" | уровень пока не подтверждён")
+            }
+            builder.append("\n")
+        }
+        builder.append("\n")
 
         names.forEach { name ->
             val value = when (name) {
