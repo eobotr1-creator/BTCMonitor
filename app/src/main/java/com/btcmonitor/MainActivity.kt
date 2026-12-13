@@ -492,7 +492,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.TOP
             setBackgroundColor(black)
-            setPadding(0, dp(2), 0, dp(2))
+            setPadding(0, 0, 0, dp(2))
         }
         // Кнопка источников над таблицей.
         val sourceInfoRow = LinearLayout(this).apply {
@@ -502,7 +502,7 @@ class MainActivity : Activity() {
         sourceInfoRow.addView(View(this), LinearLayout.LayoutParams(0, dp(34), 1f))
         val sourceInfoButton = TextView(this).apply {
             text = "i"
-            textSize = 19f
+            textSize = 15f
             setTextColor(white)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -516,10 +516,10 @@ class MainActivity : Activity() {
             contentDescription = "Источники и подтверждения ценовых уровней"
             setOnClickListener { showLevelSourcesDialog() }
         }
-        sourceInfoRow.addView(sourceInfoButton, LinearLayout.LayoutParams(dp(34), dp(34)))
+        sourceInfoRow.addView(sourceInfoButton, LinearLayout.LayoutParams(dp(28), dp(28)))
         // Сжатые строки освобождают место; весь выигрыш добавлен над R1.
         // Нижняя граница панели остаётся прежней, поэтому S3 не сдвигается.
-        levelsPanel.addView(sourceInfoRow, LinearLayout.LayoutParams(-1, dp(58)))
+        levelsPanel.addView(sourceInfoRow, LinearLayout.LayoutParams(-1, dp(34)))
 
         fun makeLevelRow(
             name: String,
@@ -620,12 +620,12 @@ class MainActivity : Activity() {
 
         forecastPercentViews.clear()
         forecastBarViews.clear()
-        val r1Item = makeLevelRow("R1", green, green, red); r1View = r1Item.second
-        val r2Item = makeLevelRow("R2", green, green, red); r2View = r2Item.second
-        val r3Item = makeLevelRow("R3", green, green, red); r3View = r3Item.second
-        val s1Item = makeLevelRow("S1", red, red, green); s1View = s1Item.second
-        val s2Item = makeLevelRow("S2", red, red, green); s2View = s2Item.second
-        val s3Item = makeLevelRow("S3", red, red, green); s3View = s3Item.second
+        val r1Item = makeLevelRow("R1", red, green, red); r1View = r1Item.second
+        val r2Item = makeLevelRow("R2", red, green, red); r2View = r2Item.second
+        val r3Item = makeLevelRow("R3", red, green, red); r3View = r3Item.second
+        val s1Item = makeLevelRow("S1", green, red, green); s1View = s1Item.second
+        val s2Item = makeLevelRow("S2", green, red, green); s2View = s2Item.second
+        val s3Item = makeLevelRow("S3", green, red, green); s3View = s3Item.second
 
         listOf(r1Item, r2Item, r3Item, s1Item, s2Item, s3Item).forEach { item ->
             levelsPanel.addView(item.first, LinearLayout.LayoutParams(-1, dp(40)))
@@ -678,7 +678,7 @@ class MainActivity : Activity() {
             View(this),
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(1)
+                dp(0)
             )
         )
 
@@ -3958,13 +3958,13 @@ private class CandleChartView(
             )
         }
 
-        drawLevel(support1, "S1", Color.rgb(125, 15, 30))
-        drawLevel(support2, "S2", Color.rgb(125, 15, 30))
-        drawLevel(support3, "S3", Color.rgb(125, 15, 30))
+        drawLevel(support1, "S1", green)
+        drawLevel(support2, "S2", green)
+        drawLevel(support3, "S3", green)
 
-        drawLevel(resistance1, "R1", Color.rgb(0, 105, 40))
-        drawLevel(resistance2, "R2", Color.rgb(0, 105, 40))
-        drawLevel(resistance3, "R3", Color.rgb(0, 105, 40))
+        drawLevel(resistance1, "R1", red)
+        drawLevel(resistance2, "R2", red)
+        drawLevel(resistance3, "R3", red)
 
         shown.forEachIndexed { index, candle ->
             val absoluteIndex = startIndex + index
