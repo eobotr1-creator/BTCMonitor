@@ -2704,13 +2704,31 @@ class MainActivity : Activity() {
         val ask = latestAskBands.toList()
         evidence.toMap().forEach { (name, e) ->
             val zone = zones[name] ?: return@forEach
-            val bands = if (name.startsWith("S")) bid else ask
-            if (bands.any { it.high >= zone.first && it.low <= zone.second }) {
+            val support = name.startsWith("S")
+            val bands = if (support) bid else ask
+            val matching = bands.filter { it.high >= zone.first && it.low <= zone.second }
+            if (matching.isNotEmpty()) {
+                val exchangeCount = matching.map { it.venue }.distinct().size
+                val persistenceMs = matching.maxOfOrNull { it.ageMs } ?: 0L
+                val flowFresh = System.currentTimeMillis() - latestLiquidityFlowAt <= 30_000L
+                val flowBuy = if (flowFresh) latestLiquidityFlowBuyUsd else 0.0
+                val flowSell = if (flowFresh) latestLiquidityFlowSellUsd else 0.0
+                val flowTotal = flowBuy + flowSell
+                val directionalFlow = if (support) flowBuy - flowSell else flowSell - flowBuy
+                val flowBonus = if (flowTotal > 0.0) (directionalFlow / flowTotal).coerceIn(0.0, 1.0) * 4.0 else 0.0
+                // Aggressive sells absorbed by passive bids support S; aggressive buys absorbed by passive asks support R.
+                val absorptionUsd = if (support) latestLiquidityAbsorptionSellUsd else latestLiquidityAbsorptionBuyUsd
+                val absorptionBonus = if (absorptionUsd >= 25_000.0) 2 else 0
+                val exchangeBonus = ((exchangeCount - 1).coerceAtLeast(0) * 2)
+                val persistenceBonus = (persistenceMs / 30_000L).coerceIn(0L, 3L).toInt()
+                val bonus = (4 + exchangeBonus + persistenceBonus + flowBonus.toInt() + absorptionBonus).coerceAtMost(14)
+                val flowText = if (flowFresh) "\nTaker flow BUY: " + formatPrice(flowBuy) + " USD; SELL: " + formatPrice(flowSell) + " USD." else ""
                 evidence[name] = e.copy(sources = (e.sources + "LiquidityMapper (стаканы)").distinct(),
-                    details = e.details + "\nСтакан: найден кластер ликвидности в зоне.")
-                levelStrengths[name] = ((levelStrengths[name] ?: 50) + 4).coerceAtMost(95)
+                    details = e.details + "\nСтакан: бирж $exchangeCount; устойчивость ${persistenceMs / 1000L} сек." + flowText)
+                levelStrengths[name] = ((levelStrengths[name] ?: 50) + bonus).coerceAtMost(99)
             }
         }
+
         fun v(name: String) = vals[name]
         activePriceLevels = PriceLevels(
             s1=v("S1"), s2=v("S2"), s3=v("S3"), r1=v("R1"), r2=v("R2"), r3=v("R3"),
