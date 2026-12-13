@@ -105,9 +105,15 @@ class MainActivity : Activity() {
     // Book snapshots are state snapshots, so only the newest pending one needs processing.
     private val pendingLiquidityBook = AtomicReference<String?>(null)
     private val liquidityBookTaskScheduled = AtomicBoolean(false)
+    private val pendingLiquidityMarketData = ConcurrentHashMap<String, String>()
+    private val liquidityMarketTaskScheduled = AtomicBoolean(false)
 
     private fun enqueueLatestLiquidityBook(json: String) {
         pendingLiquidityBook.set(json)
+        scheduleLiquidityBookDrain()
+    }
+
+    private fun scheduleLiquidityBookDrain() {
         if (!liquidityBookTaskScheduled.compareAndSet(false, true)) return
         dataExecutor.execute {
             try {
@@ -118,7 +124,38 @@ class MainActivity : Activity() {
             } finally {
                 liquidityBookTaskScheduled.set(false)
                 if (pendingLiquidityBook.get() != null && !destroyed) {
-                    enqueueLatestLiquidityBook(pendingLiquidityBook.get()!!)
+                    scheduleLiquidityBookDrain()
+                }
+            }
+        }
+    }
+
+    // Market messages are state snapshots. Keep the newest payload per stream type
+    // instead of allowing a slow device to accumulate an unbounded queue.
+    private fun enqueueLatestLiquidityMarketData(json: String) {
+        val type = try { JSONObject(json).optString("type", "unknown") }
+            catch (_: Exception) { "unknown" }
+        pendingLiquidityMarketData[type] = json
+        scheduleLiquidityMarketDrain()
+    }
+
+    private fun scheduleLiquidityMarketDrain() {
+        if (!liquidityMarketTaskScheduled.compareAndSet(false, true)) return
+        dataExecutor.execute {
+            try {
+                while (!destroyed && selectedSymbol == "BTCUSDT") {
+                    val batch = pendingLiquidityMarketData.entries.toList()
+                    if (batch.isEmpty()) break
+                    batch.forEach { entry ->
+                        if (pendingLiquidityMarketData.remove(entry.key, entry.value)) {
+                            parseLiquidityMarketData(entry.value)
+                        }
+                    }
+                }
+            } finally {
+                liquidityMarketTaskScheduled.set(false)
+                if (pendingLiquidityMarketData.isNotEmpty() && !destroyed) {
+                    scheduleLiquidityMarketDrain()
                 }
             }
         }
@@ -1989,11 +2026,7 @@ class MainActivity : Activity() {
                 @JavascriptInterface
                 fun onLiquidityMarketData(json: String) {
                     if (!destroyed && selectedSymbol == "BTCUSDT") {
-                        dataExecutor.execute {
-                            if (!destroyed && selectedSymbol == "BTCUSDT") {
-                                parseLiquidityMarketData(json)
-                            }
-                        }
+                        enqueueLatestLiquidityMarketData(json)
                     }
                 }
 
@@ -3688,6 +3721,7 @@ class MainActivity : Activity() {
         client.connectionPool.evictAll()
         client.dispatcher.executorService.shutdown()
         pendingLiquidityBook.set(null)
+        pendingLiquidityMarketData.clear()
         dataExecutor.shutdownNow()
 
         super.onDestroy()
