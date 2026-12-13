@@ -2717,22 +2717,10 @@ class MainActivity : Activity() {
             listOf("1d", "1w").forEach { frame -> frames[frame]?.let { pivots(venue, frame, it) } }
         }
 
-        // Глубина S3/R3 адаптируется к недельной волатильности BTC.
-        // Допускаем исторические зоны дальше 25%: глубокая структура может
-        // находиться существенно ниже/выше текущей цены, если подтверждена.
-        val weeklyVolatilitySamples = mutableListOf<Double>()
-        (timeframeCandles["1w"]?.let { listOf(it) } ?: emptyList<List<Candle>>())
-            .plus(crossExchangeCandles.values.mapNotNull { it["1w"] })
-            .forEach { history ->
-                history.takeLast(12).forEach { candle ->
-                    val pct = (candle.high - candle.low) / candle.close.coerceAtLeast(0.00000001)
-                    if (pct.isFinite() && pct > 0.0) weeklyVolatilitySamples.add(pct)
-                }
-            }
-        val weeklyVolatility = weeklyVolatilitySamples.average()
-            .takeIf { it.isFinite() && it > 0.0 } ?: 0.06
-        val s3MaxDistancePct = (weeklyVolatility * 5.0).coerceIn(0.18, 0.50)
-
+        // Объединяем близкие ценовые сигналы в зоны, но назначаем горизонты
+        // по источнику структуры, а не просто по расстоянию от текущей цены.
+        // Это не позволяет трём соседним внутридневным экстремумам стать
+        // одновременно S1/S2/S3 или R1/R2/R3.
         fun select(support: Boolean): List<Pair<String, Cluster>> {
             val sorted = candidates.filter { it.support == support }.sortedBy { it.price }
             val clusters = mutableListOf<Cluster>()
@@ -2745,8 +2733,6 @@ class MainActivity : Activity() {
                 }
             }
 
-            // Все таймфреймы участвуют в поиске каждого уровня.
-            // Старшие ТФ дают больший вес, но не являются запретом для S1/S2.
             val ordered = if (support) clusters.sortedByDescending { it.price }
                 else clusters.sortedBy { it.price }
             val labels = if (support) listOf("S1", "S2", "S3")
@@ -2754,68 +2740,61 @@ class MainActivity : Activity() {
             val used = mutableSetOf<Cluster>()
             val result = mutableListOf<Pair<String, Cluster>>()
 
+            val nearFrames = setOf("1m", "5m", "15m", "1h")
+            val mediumFrames = setOf("4h", "1d")
+            val deepFrames = setOf("1w", "1M")
+
             fun confirmed(cluster: Cluster): Boolean {
                 val sources = cluster.items.map { it.source }.distinct()
                 val hasCoinLore = cluster.items.any { it.source == "CoinLore" }
                 val hasMarketStructure = cluster.items.any {
                     it.source != "CoinLore" && it.frame != "опубликованные периоды"
                 }
+                // CoinLore подтверждает свечную зону, но не заменяет её.
                 return cluster.items.size >= 2 || sources.size >= 2 ||
                     (hasCoinLore && hasMarketStructure)
             }
 
             fun isFarEnough(cluster: Cluster, previous: Cluster?): Boolean {
                 if (previous == null) return true
-                val gap = price * 0.006
-                return if (support) cluster.price <= previous.price - gap
-                    else cluster.price >= previous.price + gap
+                // Убираем дубли, но не задаём процентный потолок глубины.
+                val separation = max(previous.price * 0.0035, price * 0.001)
+                return if (support) cluster.price <= previous.price - separation
+                    else cluster.price >= previous.price + separation
             }
 
-            // Таймфреймы не назначают уровень в фиксированную категорию.
-            // Каждый кластер может стать S1/S2/S3 или R1/R2/R3 по своему
-            // реальному расстоянию от цены, подтверждениям и рыночной структуре.
-            // Старшие периоды влияют только на вес кандидата, а не на допуск.
-            fun nearestEligible(
+            fun pickForHorizon(
+                frames: Set<String>,
                 previous: Cluster?,
-                deepOnly: Boolean = false
+                minimumScore: Double
             ): Cluster? {
                 return ordered.asSequence()
                     .filter { it !in used && isFarEnough(it, previous) }
                     .filter { cluster ->
-                        val distance = kotlin.math.abs(cluster.price - price) / price
-                        if (deepOnly) {
-                            val hasLongTermStructure = cluster.items.any {
-                                it.frame == "1w" || it.frame == "1M"
-                            }
-                            hasLongTermStructure && confirmed(cluster) &&
-                                distance >= 0.12 && distance <= s3MaxDistancePct
-                        } else {
-                            confirmed(cluster) || cluster.score >= 1.5
-                        }
+                        cluster.items.any { it.frame in frames } &&
+                            confirmed(cluster) &&
+                            cluster.score >= minimumScore
                     }
                     .minByOrNull { kotlin.math.abs(it.price - price) }
             }
 
-            // Ближний уровень — ближайший подтверждённый кластер из ВСЕЙ
-            // доступной истории, без фильтра 5m/15m/1h.
-            val first = nearestEligible(null)
+            // S1/R1: ближайшая подтверждённая краткосрочная структура.
+            val first = pickForHorizon(nearFrames, null, 1.0)
             if (first != null) {
                 used.add(first)
                 result.add(labels[0] to first)
             }
 
-            // Средний уровень — следующая независимая зона из всей истории,
-            // а не обязательный кандидат только из 4h/1d/1w.
-            val second = nearestEligible(first)
+            // S2/R2: независимая зона, сформированная на 4H/1D.
+            val second = pickForHorizon(mediumFrames, first, 2.0)
             if (second != null) {
                 used.add(second)
                 result.add(labels[1] to second)
             }
 
-            // Третий уровень — следующая подтверждённая глубокая недельная/
-            // месячная зона. Порог адаптивен и допускает удалённые исторические
-            // уровни; неподтверждённый экстремум не выводим.
-            val third = nearestEligible(second ?: first, deepOnly = true)
+            // S3/R3: недельная/месячная историческая зона.
+            // Ограничения максимального расстояния от текущей цены нет.
+            val third = pickForHorizon(deepFrames, second ?: first, 2.5)
             if (third != null) {
                 used.add(third)
                 result.add(labels[2] to third)
