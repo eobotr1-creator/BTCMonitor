@@ -1994,6 +1994,322 @@ class MainActivity : Activity() {
         }
     }
 
+
+    private data class CoinLoreLevel(
+        val name: String,
+        val price: Double,
+        val timeframe: String,
+        val strength: String,
+        val touches: Int
+    )
+
+    /**
+     * Получает опубликованные уровни CoinLore. Само приложение не подменяет
+     * их собственными ценовыми целями: свечи Binance и стаканы служат только
+     * дополнительной проверкой совпадения.
+     */
+    private fun fetchCoinLoreLevels(force: Boolean = false) {
+        if (destroyed || selectedSymbol != "BTCUSDT") return
+        val now = System.currentTimeMillis()
+        if (coinLoreFetchInProgress) return
+        if (!force && now - lastCoinLoreFetchAt < 15 * 60 * 1000L) return
+        coinLoreFetchInProgress = true
+
+        val request = Request.Builder()
+            .url("https://www.coinlore.com/coin/bitcoin/technical-analysis")
+            .header("User-Agent", "BTCMonitor/2.2 (Android)")
+            .build()
+
+        client.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: java.io.IOException) {
+                coinLoreFetchInProgress = false
+                coinLoreStatus = "CoinLore недоступен: " + (e.message ?: "ошибка сети")
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    response.use {
+                        if (!it.isSuccessful) {
+                            coinLoreStatus = "CoinLore: HTTP " + it.code
+                            return
+                        }
+                        val html = it.body?.string() ?: return
+                        val pageText = Jsoup.parse(html).text()
+                        val parsed = parseCoinLoreLevels(pageText, currentPrice)
+                        if (parsed.s1 == null && parsed.r1 == null) {
+                            coinLoreStatus = "CoinLore: уровни не найдены в ответе"
+                            return
+                        }
+                        handler.post {
+                            if (!destroyed && selectedSymbol == "BTCUSDT") {
+                                coinLoreUpdatedAt = parsed.updatedAt
+                                coinLoreStatus = "CoinLore: опубликованные уровни получены"
+                                lastCoinLoreFetchAt = System.currentTimeMillis()
+                                externalPriceLevels = parsed
+                                applyExternalLevelConfirmations()
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    coinLoreStatus = "Ошибка чтения CoinLore: " + (e.message ?: "неизвестная ошибка")
+                } finally {
+                    coinLoreFetchInProgress = false
+                }
+            }
+        })
+    }
+
+    @Volatile private var externalPriceLevels = PriceLevels()
+
+    private fun parseCoinLoreLevels(pageText: String, price: Double): PriceLevels {
+        if (price <= 0.0) return PriceLevels()
+        val frames = listOf("Hourly", "4-Hour", "Daily", "Weekly")
+        val candidates = mutableListOf<CoinLoreLevel>()
+        var updatedAt = "Время публикации не найдено"
+        val rowPattern = Regex(
+            """([SR][123])\s+\$([0-9,]+(?:\.[0-9]+)?)\s+([+-]?[0-9]+(?:\.[0-9]+)?%)\s+(Weak|Medium|Strong)\s+(\d+)"""
+        )
+
+        for (frame in frames) {
+            val heading = "Bitcoin Support & Resistance Levels (" + frame + ")"
+            val start = pageText.indexOf(heading, ignoreCase = true)
+            if (start < 0) continue
+            val endNearest = pageText.indexOf("Nearest levels:", start, ignoreCase = true)
+            val endNextFrame = frames.asSequence()
+                .filter { it != frame }
+                .map { pageText.indexOf("Bitcoin Support & Resistance Levels (" + it + ")", start + heading.length, true) }
+                .filter { it > start }
+                .minOrNull() ?: -1
+            val end = listOf(endNearest, endNextFrame)
+                .filter { it > start }
+                .minOrNull() ?: minOf(pageText.length, start + 1800)
+            val section = pageText.substring(start, end)
+
+            val timeMatch = Regex("""Levels as of ([^·]+)""").find(section)
+            if (timeMatch != null) updatedAt = timeMatch.groupValues[1].trim()
+
+            rowPattern.findAll(section).forEach { match ->
+                val name = match.groupValues[1]
+                val value = match.groupValues[2].replace(",", "").toDoubleOrNull() ?: return@forEach
+                val strength = match.groupValues[4]
+                val touches = match.groupValues[5].toIntOrNull() ?: 0
+                if (!value.isFinite() || value <= 0.0) return@forEach
+                val isSupport = name.startsWith("S")
+                if ((isSupport && value < price) || (!isSupport && value > price)) {
+                    candidates.add(CoinLoreLevel(name, value, frame, strength, touches))
+                }
+            }
+        }
+
+        data class Cluster(val items: MutableList<CoinLoreLevel>) {
+            val minPrice: Double get() = items.minOf { it.price }
+            val maxPrice: Double get() = items.maxOf { it.price }
+            val weightedPrice: Double
+                get() {
+                    val weights = items.map { item ->
+                        val strengthWeight = when (item.strength) {
+                            "Strong" -> 2.0
+                            "Medium" -> 1.4
+                            else -> 1.0
+                        }
+                        val frameWeight = when (item.timeframe) {
+                            "Hourly" -> 1.0
+                            "4-Hour" -> 1.4
+                            "Daily" -> 1.8
+                            else -> 2.2
+                        }
+                        strengthWeight * frameWeight * (1.0 + kotlin.math.ln(1.0 + item.touches))
+                    }
+                    return items.mapIndexed { index, item -> item.price * weights[index] }.sum() /
+                        weights.sum().coerceAtLeast(0.0001)
+                }
+        }
+
+        fun makeClusters(side: List<CoinLoreLevel>): List<Cluster> {
+            val result = mutableListOf<Cluster>()
+            for (item in side.sortedBy { it.price }) {
+                val last = result.lastOrNull()
+                val threshold = item.price * 0.004
+                if (last != null && item.price - last.maxPrice <= threshold) {
+                    last.items.add(item)
+                } else {
+                    result.add(Cluster(mutableListOf(item)))
+                }
+            }
+            return result
+        }
+
+        fun makeEvidence(cluster: Cluster): LevelEvidence {
+            val details = cluster.items
+                .groupBy { it.timeframe }
+                .entries
+                .sortedBy { frames.indexOf(it.key) }
+                .joinToString("; ") { entry ->
+                    entry.key + ": " + entry.value.joinToString(", ") { item ->
+                        item.name + " " + formatPrice(item.price) +
+                            " (" + item.strength + ", касаний " + item.touches + ")"
+                    }
+                }
+            val strength = cluster.items.maxByOrNull {
+                when (it.strength) {
+                    "Strong" -> 3
+                    "Medium" -> 2
+                    else -> 1
+                }
+            }?.strength ?: "—"
+            return LevelEvidence(
+                sources = listOf("CoinLore"),
+                details = details,
+                strength = strength,
+                touches = cluster.items.maxOfOrNull { it.touches } ?: 0,
+                updatedAt = updatedAt
+            )
+        }
+
+        val supportClusters = makeClusters(candidates.filter { it.name.startsWith("S") })
+            .filter { it.weightedPrice < price }
+            .sortedByDescending { it.weightedPrice }
+        val resistanceClusters = makeClusters(candidates.filter { it.name.startsWith("R") })
+            .filter { it.weightedPrice > price }
+            .sortedBy { it.weightedPrice }
+
+        fun selected(clusters: List<Cluster>, index: Int): Pair<Double?, Pair<Double?, Double?>?> {
+            val cluster = clusters.getOrNull(index) ?: return null to null
+            val pad = cluster.weightedPrice * 0.001
+            return cluster.weightedPrice to
+                ((cluster.minPrice - pad).coerceAtLeast(0.0) to (cluster.maxPrice + pad))
+        }
+
+        val supports = (0..2).map { selected(supportClusters, it) }
+        val resistances = (0..2).map { selected(resistanceClusters, it) }
+        val evidence = mutableMapOf<String, LevelEvidence>()
+        (0..2).forEach { index ->
+            supportClusters.getOrNull(index)?.let { evidence["S" + (index + 1)] = makeEvidence(it) }
+            resistanceClusters.getOrNull(index)?.let { evidence["R" + (index + 1)] = makeEvidence(it) }
+        }
+
+        return PriceLevels(
+            s1 = supports[0].first, s2 = supports[1].first, s3 = supports[2].first,
+            r1 = resistances[0].first, r2 = resistances[1].first, r3 = resistances[2].first,
+            s1Low = supports[0].second?.first, s1High = supports[0].second?.second,
+            s2Low = supports[1].second?.first, s2High = supports[1].second?.second,
+            s3Low = supports[2].second?.first, s3High = supports[2].second?.second,
+            r1Low = resistances[0].second?.first, r1High = resistances[0].second?.second,
+            r2Low = resistances[1].second?.first, r2High = resistances[1].second?.second,
+            r3Low = resistances[2].second?.first, r3High = resistances[2].second?.second,
+            evidence = evidence,
+            updatedAt = updatedAt
+        )
+    }
+
+    private fun applyExternalLevelConfirmations() {
+        val base = externalPriceLevels
+        val price = currentPrice
+        if (price <= 0.0 || (base.s1 == null && base.r1 == null)) return
+
+        val localSupports = buildHybridLevels(latestBidBands, true, price)
+        val localResistances = buildHybridLevels(latestAskBands, false, price)
+        val values = mapOf(
+            "S1" to base.s1, "S2" to base.s2, "S3" to base.s3,
+            "R1" to base.r1, "R2" to base.r2, "R3" to base.r3
+        )
+        val supportMap = mapOf(
+            "S1" to true, "S2" to true, "S3" to true,
+            "R1" to false, "R2" to false, "R3" to false
+        )
+        val evidence = base.evidence.toMutableMap()
+        levelStrengths.clear()
+
+        for ((name, level) in values) {
+            if (level == null) continue
+            val isSupport = supportMap[name] ?: false
+            val zone = when (name) {
+                "S1" -> base.s1Low to base.s1High
+                "S2" -> base.s2Low to base.s2High
+                "S3" -> base.s3Low to base.s3High
+                "R1" -> base.r1Low to base.r1High
+                "R2" -> base.r2Low to base.r2High
+                else -> base.r3Low to base.r3High
+            }
+            val tolerance = level * 0.004
+            val local = (if (isSupport) localSupports else localResistances)
+                .filterNotNull()
+                .firstOrNull { kotlin.math.abs(it.price - level) <= tolerance }
+            val bands = if (isSupport) latestBidBands else latestAskBands
+            val bookMatch = bands.any { band ->
+                band.high >= (zone.first ?: level) - tolerance &&
+                    band.low <= (zone.second ?: level) + tolerance
+            }
+            val current = evidence[name] ?: continue
+            val sources = current.sources.toMutableList()
+            if (local != null) sources.add("Binance (свечи)")
+            if (bookMatch) sources.add("LiquidityMapper (стаканы нескольких бирж)")
+            evidence[name] = current.copy(
+                sources = sources.distinct(),
+                details = current.details +
+                    (if (local != null) "; Binance: совпадение со свечной структурой" else "; Binance: совпадение не найдено") +
+                    (if (bookMatch) "; стаканы: есть кластер рядом с зоной" else "; стаканы: подтверждение не найдено")
+            )
+            val baseStrength = when (current.strength) {
+                "Strong" -> 78
+                "Medium" -> 60
+                else -> 42
+            }
+            levelStrengths[name] = (baseStrength + (sources.size - 1) * 5).coerceAtMost(92)
+        }
+
+        activePriceLevels = base.copy(evidence = evidence)
+        showSupportResistance(activePriceLevels)
+    }
+
+    private fun showLevelSourcesDialog() {
+        val levels = activePriceLevels
+        val names = listOf("R1", "R2", "R3", "S1", "S2", "S3")
+        val builder = StringBuilder()
+        builder.append("Внешний аналитический источник: CoinLore\n")
+        builder.append("Обновлено по данным страницы: ")
+            .append(levels.updatedAt.ifBlank { coinLoreUpdatedAt })
+            .append("\n")
+        builder.append("Состояние: ").append(coinLoreStatus).append("\n\n")
+
+        names.forEach { name ->
+            val value = when (name) {
+                "R1" -> levels.r1
+                "R2" -> levels.r2
+                "R3" -> levels.r3
+                "S1" -> levels.s1
+                "S2" -> levels.s2
+                else -> levels.s3
+            }
+            val item = levels.evidence[name]
+            builder.append(name).append(": ").append(formatPrice(value)).append("\n")
+            if (value == null || item == null) {
+                builder.append("Нет подтверждённого уровня\n\n")
+            } else {
+                builder.append("Подтверждений: ").append(item.sources.size).append("\n")
+                builder.append("Источники: ").append(item.sources.joinToString(", ")).append("\n")
+                builder.append("Сила CoinLore: ").append(item.strength)
+                    .append("; касаний: ").append(item.touches).append("\n")
+                builder.append(item.details).append("\n\n")
+            }
+        }
+        builder.append(
+            "CoinLore — внешний аналитический поставщик. Binance и стаканы — отдельные рыночные данные для проверки, а не независимые аналитические прогнозы."
+        )
+
+        val content = TextView(this).apply {
+            text = builder.toString()
+            textSize = 13f
+            setTextColor(white)
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Источники ценовых уровней")
+            .setView(android.widget.ScrollView(this).apply { addView(content) })
+            .setPositiveButton("Закрыть", null)
+            .show()
+    }
+
     private data class HybridLevelInfo(
         val price: Double,
         val zoneLow: Double,
