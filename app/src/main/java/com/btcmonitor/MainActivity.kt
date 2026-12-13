@@ -2042,7 +2042,7 @@ class MainActivity : Activity() {
                         val html = it.body?.string() ?: return
                         val pageText = Jsoup.parse(html).text()
                         val referencePrice = currentPrice.takeIf { it > 0.0 } ?: run {
-                            Regex("""\\$([0-9,]+(?:\\.[0-9]+)?)\\s+[+-]?[0-9.]+%\\s+24h""")
+                            Regex("""\$([0-9,]+(?:\.[0-9]+)?)\s+[+-]?[0-9.]+%\s+24h""")
                                 .find(pageText)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
                         }
                         val parsed = parseCoinLoreLevels(pageText, referencePrice)
