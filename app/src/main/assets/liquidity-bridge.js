@@ -160,10 +160,7 @@
             engine.onStatus = function (venues) {
                 if (stopped) return;
 
-                sendToAndroid("onLiquidityStatus", {
-                    coin: currentCoin,
-                    venues: venues
-                });
+                sendToAndroid("onLiquidityStatus", venues);
             };
 
             const selected = engine.venueStatus()
