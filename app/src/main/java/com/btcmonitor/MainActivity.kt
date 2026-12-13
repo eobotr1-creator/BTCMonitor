@@ -54,6 +54,7 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
@@ -2343,14 +2344,16 @@ class MainActivity : Activity() {
                                 .find(pageText)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
                         }
                         val parsed = parseCoinLoreLevels(pageText, referencePrice)
-                        if (parsed.s1 == null && parsed.r1 == null) {
-                            coinLoreStatus = "CoinLore: уровни не найдены в ответе"
-                            return
-                        }
                         handler.post {
                             if (!destroyed && selectedSymbol == "BTCUSDT") {
                                 coinLoreUpdatedAt = parsed.updatedAt
-                                coinLoreStatus = "CoinLore: опубликованные уровни получены"
+                                coinLoreStatus = when {
+                                    parsed.s1 != null || parsed.r1 != null ->
+                                        "CoinLore: получены свежие уровни; устаревшие периоды исключены"
+                                    parsed.sourceDiagnostics.contains("УСТАРЕЛ") ->
+                                        "CoinLore: все найденные уровни устарели и исключены"
+                                    else -> "CoinLore: свежие уровни не найдены"
+                                }
                                 lastCoinLoreFetchAt = System.currentTimeMillis()
                                 externalPriceLevels = parsed
                                 applyExternalLevelConfirmations()
@@ -2368,11 +2371,44 @@ class MainActivity : Activity() {
 
     @Volatile private var externalPriceLevels = PriceLevels()
 
+    private fun parseCoinLoreTimestamp(raw: String): Long? {
+        val value = raw.trim()
+            .replace(Regex("""\s+(UTC|GMT)$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*\(.*?\)\s*$"""), "")
+            .trim()
+        val patterns = listOf(
+            "MMMM d, yyyy h:mm a", "MMM d, yyyy h:mm a",
+            "MMMM d, yyyy HH:mm", "MMM d, yyyy HH:mm",
+            "MMMM d, yyyy", "MMM d, yyyy",
+            "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm"
+        )
+        for (pattern in patterns) {
+            try {
+                val format = SimpleDateFormat(pattern, Locale.US).apply {
+                    isLenient = false
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val parsed = format.parse(value)
+                if (parsed != null) return parsed.time
+            } catch (_: Exception) { }
+        }
+        return null
+    }
+
     private fun parseCoinLoreLevels(pageText: String, price: Double): PriceLevels {
         if (price <= 0.0) return PriceLevels()
         val frames = listOf("Hourly", "4-Hour", "Daily", "Weekly")
+        val freshnessLimits = mapOf(
+            "Hourly" to 2L * 60 * 60 * 1000,
+            "4-Hour" to 8L * 60 * 60 * 1000,
+            "Daily" to 36L * 60 * 60 * 1000,
+            "Weekly" to 9L * 24 * 60 * 60 * 1000
+        )
         val candidates = mutableListOf<CoinLoreLevel>()
-        var updatedAt = "Время публикации не найдено"
+        val frameDiagnostics = mutableListOf<String>()
+        val frameDates = mutableMapOf<String, String>()
+        var newestTimestamp = 0L
+        var updatedAt = "Дата обновления не подтверждена"
         val rowPattern = Regex(
             """([SR][123])\s+\$([0-9,]+(?:\.[0-9]+)?)\s+([+-]?[0-9]+(?:\.[0-9]+)?%)\s+(Weak|Medium|Strong)\s+(\d+)"""
         )
@@ -2398,8 +2434,31 @@ class MainActivity : Activity() {
             }
             val section = pageText.substring(start, end)
 
-            val timeMatch = Regex("""Levels as of ([^·]+)""").find(section)
-            if (timeMatch != null) updatedAt = timeMatch.groupValues[1].trim()
+            val timeMatch = Regex("""Levels as of (.*?)(?:\s*·|\s+Nearest levels:|$)""", RegexOption.IGNORE_CASE)
+                .find(section)
+            val frameDate = timeMatch?.groupValues?.get(1)?.trim()
+            val timestamp = frameDate?.let { parseCoinLoreTimestamp(it) }
+            val now = System.currentTimeMillis()
+            val maxAge = freshnessLimits[frame] ?: 0L
+            val isFresh = timestamp != null &&
+                timestamp <= now + 15 * 60 * 1000L &&
+                now - timestamp <= maxAge
+            if (timestamp != null && timestamp <= now + 15 * 60 * 1000L) {
+                frameDates[frame] = frameDate ?: ""
+                if (timestamp > newestTimestamp) {
+                    newestTimestamp = timestamp
+                    updatedAt = frameDate ?: updatedAt
+                }
+            }
+            frameDiagnostics.add(
+                frame + ": " + when {
+                    timestamp == null -> "ДАТА НЕ РАСПОЗНАНА — исключён"
+                    timestamp > now + 15 * 60 * 1000L -> "дата из будущего — исключён"
+                    !isFresh -> "УСТАРЕЛ (" + frameDate + ") — исключён"
+                    else -> "актуален (" + frameDate + ")"
+                }
+            )
+            if (!isFresh) continue
 
             rowPattern.findAll(section).forEach { match ->
                 val name = match.groupValues[1]
@@ -2475,7 +2534,8 @@ class MainActivity : Activity() {
                 details = details,
                 strength = strength,
                 touches = cluster.items.maxOfOrNull { it.touches } ?: 0,
-                updatedAt = updatedAt
+                updatedAt = cluster.items.mapNotNull { frameDates[it.timeframe] }
+                    .distinct().joinToString("; ").ifBlank { "Дата не подтверждена" }
             )
         }
 
@@ -2511,14 +2571,15 @@ class MainActivity : Activity() {
             r2Low = resistances[1].second?.first, r2High = resistances[1].second?.second,
             r3Low = resistances[2].second?.first, r3High = resistances[2].second?.second,
             evidence = evidence,
-            updatedAt = updatedAt
+            updatedAt = updatedAt,
+            sourceDiagnostics = frameDiagnostics.joinToString("\n")
         )
     }
 
     private fun applyExternalLevelConfirmations() {
         val base = externalPriceLevels
         val price = currentPrice
-        if (price <= 0.0 || (base.s1 == null && base.r1 == null)) return
+        if (price <= 0.0) return
         if (System.currentTimeMillis() - lastExternalConfirmationAt < 10_000L) return
         lastExternalConfirmationAt = System.currentTimeMillis()
 
@@ -2747,8 +2808,11 @@ class MainActivity : Activity() {
         val names = listOf("R1", "R2", "R3", "S1", "S2", "S3")
         val builder = StringBuilder()
         builder.append("Внешний аналитический источник: CoinLore\n")
-        builder.append("Обновлено по данным страницы: ")
+        builder.append("Последняя распознанная дата CoinLore: ")
             .append(levels.updatedAt.ifBlank { coinLoreUpdatedAt })
+            .append("\n")
+        builder.append("Свежесть по периодам (проверка перед расчётом):\n")
+            .append(externalPriceLevels.sourceDiagnostics.ifBlank { "Проверка ещё не выполнена" })
             .append("\n")
         builder.append("Состояние: ").append(coinLoreStatus).append("\n")
         builder.append("Биржи стаканов: ").append(liquidityVenueDiagnostics).append("\n")
@@ -3621,7 +3685,8 @@ private data class PriceLevels(
     val r2Low: Double? = null, val r2High: Double? = null,
     val r3Low: Double? = null, val r3High: Double? = null,
     val evidence: Map<String, LevelEvidence> = emptyMap(),
-    val updatedAt: String = ""
+    val updatedAt: String = "",
+    val sourceDiagnostics: String = ""
 )
 
 private class ProbabilityBarView(
