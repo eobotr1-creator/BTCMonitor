@@ -121,6 +121,7 @@ class MainActivity : Activity() {
     @Volatile private var coinLoreFetchInProgress = false
     @Volatile private var coinLoreStatus = "Ожидание внешней аналитики CoinLore"
     @Volatile private var coinLoreUpdatedAt = "—"
+    @Volatile private var lastExternalConfirmationAt = 0L
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
     private val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
     private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа")
@@ -1381,6 +1382,9 @@ class MainActivity : Activity() {
         setLevelText(r3View, "R3", null, green)
         levelStrengths.clear()
         activePriceLevels = PriceLevels()
+        externalPriceLevels = PriceLevels()
+        lastCoinLoreFetchAt = 0L
+        lastExternalConfirmationAt = 0L
         latestBidBands = emptyList()
         latestAskBands = emptyList()
         latestLiquidityUpdateAt = 0L
@@ -1390,6 +1394,7 @@ class MainActivity : Activity() {
 
         fetchLatestPrice()
         fetchCandles()
+        fetchCoinLoreLevels(force = true)
         startLiquidityEngineIfNeeded()
         connectToBinance()
     }
@@ -2036,7 +2041,11 @@ class MainActivity : Activity() {
                         }
                         val html = it.body?.string() ?: return
                         val pageText = Jsoup.parse(html).text()
-                        val parsed = parseCoinLoreLevels(pageText, currentPrice)
+                        val referencePrice = currentPrice.takeIf { it > 0.0 } ?: run {
+                            Regex("""\\$([0-9,]+(?:\\.[0-9]+)?)\\s+[+-]?[0-9.]+%\\s+24h""")
+                                .find(pageText)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
+                        }
+                        val parsed = parseCoinLoreLevels(pageText, referencePrice)
                         if (parsed.s1 == null && parsed.r1 == null) {
                             coinLoreStatus = "CoinLore: уровни не найдены в ответе"
                             return
@@ -2212,7 +2221,10 @@ class MainActivity : Activity() {
     private fun applyExternalLevelConfirmations() {
         val base = externalPriceLevels
         val price = currentPrice
+        val now = System.currentTimeMillis()
         if (price <= 0.0 || (base.s1 == null && base.r1 == null)) return
+        if (now - lastExternalConfirmationAt < 10_000L) return
+        lastExternalConfirmationAt = now
 
         val localSupports = buildHybridLevels(latestBidBands, true, price)
         val localResistances = buildHybridLevels(latestAskBands, false, price)
@@ -2277,7 +2289,8 @@ class MainActivity : Activity() {
         builder.append("Обновлено по данным страницы: ")
             .append(levels.updatedAt.ifBlank { coinLoreUpdatedAt })
             .append("\n")
-        builder.append("Состояние: ").append(coinLoreStatus).append("\n\n")
+        builder.append("Состояние: ").append(coinLoreStatus).append("\n")
+        builder.append("Биржи стаканов: ").append(liquidityVenueDiagnostics).append("\n\n")
 
         names.forEach { name ->
             val value = when (name) {
