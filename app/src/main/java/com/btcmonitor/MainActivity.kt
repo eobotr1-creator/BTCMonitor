@@ -3330,7 +3330,7 @@ class MainActivity : Activity() {
         val mediumLevel = pickNearestConfirmed(
             frames = allAvailableFrames,
             previous = nearLevel,
-            minGapPct = 0.025,
+            minGapPct = 0.0,
             minScore = 3.2
         )
 
@@ -3340,7 +3340,7 @@ class MainActivity : Activity() {
         val deepLevel = pickNearestConfirmed(
             frames = deepFrames,
             previous = deepPrevious,
-            minGapPct = 0.045,
+            minGapPct = 0.0,
             minScore = 3.5
         )
 
