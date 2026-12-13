@@ -2038,11 +2038,13 @@ class MainActivity : Activity() {
             if (isSupport && price >= current) return
             if (!isSupport && price <= current) return
 
-            // Объединяем только одну и ту же ценовую зону, а не все уровни
-            // в условном процентном диапазоне от текущей цены.
-            val mergeTolerance = 0.0025
+            // Объединяем кандидатов только если их реальные ценовые зоны
+            // пересекаются. Фиксированного допуска в долларах или процентах нет:
+            // две самостоятельные близкие зоны остаются разными уровнями.
+            val candidateLow = min(zoneLow, price)
+            val candidateHigh = max(zoneHigh, price)
             val existing = candidates
-                .filter { abs(it.price - price) / price <= mergeTolerance }
+                .filter { candidateLow <= it.zoneHigh && candidateHigh >= it.zoneLow }
                 .minByOrNull { abs(it.price - price) / price }
 
             if (existing != null) {
@@ -2200,34 +2202,39 @@ class MainActivity : Activity() {
             candidate.score += kotlin.math.ln(1.0 + candidate.touches.toDouble()) * 0.35
         }
 
-        // Выбираем не три ближайших pivot подряд, а по одному уровню
-        // каждого рыночного масштаба. Кандидат не может занять два ранга.
+        // Выбираем три самостоятельные зоны по направлению от текущей цены.
+        // R1 < R2 < R3, а S1 > S2 > S3. Минимального расстояния между ними
+        // НЕТ: близкие, но отдельные зоны сохраняются на своих реальных ценах.
         val selected = mutableListOf<HybridLevelCandidate>()
 
-        fun chooseTier(
-            allowedFrames: Set<String>,
+        fun chooseNextLevel(
             distanceScale: Double,
             minimumScore: Double
         ): HybridLevelCandidate? {
+            val previous = selected.lastOrNull()?.price
             val pool = candidates.filter { candidate ->
                 candidate !in selected &&
-                    candidate.timeframes.any { it in allowedFrames } &&
-                    candidate.score >= minimumScore
+                    candidate.score >= minimumScore &&
+                    if (isSupport) {
+                        candidate.price < current &&
+                            (previous == null || candidate.price < previous)
+                    } else {
+                        candidate.price > current &&
+                            (previous == null || candidate.price > previous)
+                    }
             }
             return pool.maxByOrNull { candidate ->
                 val distance = abs(current - candidate.price) / current
-                // Близость помогает выбрать актуальную зону, но сильная
-                // историческая зона может выиграть у слабого локального pivot.
+                // Сила зоны учитывается вместе с расстоянием от текущей цены.
                 candidate.score * kotlin.math.exp(-distance / distanceScale)
             }?.also { selected.add(it) }
         }
 
-        // Сохраняем позиции рангов: если ближней зоны нет, S1/R1
-        // остаётся пустым, а средняя зона не маскируется под ближнюю.
-        val nearLevel = chooseTier(setOf("5m", "15m", "1h"), 0.025, 1.8)
-        val mediumLevel = chooseTier(setOf("1h", "4h", "1d"), 0.10, 2.5)
-        // Дальний уровень выбирается только из долгосрочной дневной/недельной структуры.
-        val deepLevel = chooseTier(setOf("1d", "1w"), 0.40, 3.0)
+        // Каждый следующий ранг выбирается только за предыдущим по цене.
+        // Нет фиксированных шагов $100/$200/$500 и нет искусственного раздвижения.
+        val nearLevel = chooseNextLevel(0.025, 1.8)
+        val mediumLevel = chooseNextLevel(0.10, 2.5)
+        val deepLevel = chooseNextLevel(0.40, 3.0)
 
         return listOf(nearLevel, mediumLevel, deepLevel).map { candidate ->
             candidate?.let {
