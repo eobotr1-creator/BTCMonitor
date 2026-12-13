@@ -105,7 +105,7 @@ class MainActivity : Activity() {
     private val levelCandles = mutableListOf<Candle>()
     private val timeframeCandles = ConcurrentHashMap<String, List<Candle>>()
     @Volatile private var timeframeRequestGeneration = 0
-    private val requiredLevelTimeframes = setOf("1m", "5m", "15m", "1h", "4h", "1d", "1w")
+    private val requiredLevelTimeframes = setOf("1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M")
     // Уровни фиксируются на 15 минут и не следуют за каждой новой ценой.
     @Volatile private var lastLevelCalculationBucket = -1L
     private val levelStrengths = mutableMapOf<String, Int>()
@@ -1498,7 +1498,8 @@ class MainActivity : Activity() {
             "1h" to 1000,
             "4h" to 1000,
             "1d" to 1000,
-            "1w" to 520
+            "1w" to 520,
+            "1M" to 120
         )
 
         frames.forEach { (interval, limit) ->
@@ -1518,18 +1519,44 @@ class MainActivity : Activity() {
                             val array = JSONArray(it.body?.string() ?: return)
                             val loaded = mutableListOf<Candle>()
 
-                            for (i in 0 until array.length()) {
-                                val row = array.getJSONArray(i)
-                                loaded.add(
-                                    Candle(
-                                        row.getLong(0),
-                                        row.getString(1).toDouble(),
-                                        row.getString(2).toDouble(),
-                                        row.getString(3).toDouble(),
-                                        row.getString(4).toDouble(),
-                                        row.getString(5).toDouble()
+                            fun appendRows(rows: JSONArray) {
+                                for (i in 0 until rows.length()) {
+                                    val row = rows.getJSONArray(i)
+                                    loaded.add(
+                                        Candle(
+                                            row.getLong(0),
+                                            row.getString(1).toDouble(),
+                                            row.getString(2).toDouble(),
+                                            row.getString(3).toDouble(),
+                                            row.getString(4).toDouble(),
+                                            row.getString(5).toDouble()
+                                        )
                                     )
-                                )
+                                }
+                            }
+
+                            appendRows(array)
+
+                            // Расширяем дневную историю примерно до пяти лет:
+                            // Binance отдаёт не более 1000 свечей за один запрос.
+                            if (interval == "1d") {
+                                while (loaded.size < 1825 && loaded.isNotEmpty()) {
+                                    val oldestTime = loaded.minOf { candle -> candle.time }
+                                    val olderRequest = Request.Builder()
+                                        .url("https://api.binance.com/api/v3/klines?symbol=$symbol&interval=1d&limit=1000&endTime=${oldestTime - 1L}")
+                                        .build()
+                                    val olderResponse = client.newCall(olderRequest).execute()
+                                    val olderRows = try {
+                                        if (!olderResponse.isSuccessful) JSONArray()
+                                        else JSONArray(olderResponse.body?.string() ?: "[]")
+                                    } finally {
+                                        olderResponse.close()
+                                    }
+                                    if (olderRows.length() == 0) break
+                                    val previousSize = loaded.size
+                                    appendRows(olderRows)
+                                    if (loaded.size == previousSize) break
+                                }
                             }
 
                             handler.post {
@@ -1539,7 +1566,7 @@ class MainActivity : Activity() {
                                     generation == timeframeRequestGeneration &&
                                     loaded.size >= 7
                                 ) {
-                                    timeframeCandles[interval] = loaded.toList()
+                                    timeframeCandles[interval] = loaded.distinctBy { candle -> candle.time }.sortedBy { candle -> candle.time }.takeLast(if (interval == "1d") 1825 else loaded.size)
                                     if (interval == "15m") {
                                         levelCandles.addAll(loaded)
                                     }
@@ -2002,6 +2029,12 @@ class MainActivity : Activity() {
      * разворотами на 5m, 15m, 1h, 4h и 1d. Стаканы только подтверждают уже
      * найденную графиком зону и повышают её рейтинг; стакан сам уровень не создаёт.
      */
+    /**
+     * Строит уровни по полной рыночной структуре:
+     * минутные/внутридневные, часовые, дневные, недельные и месячные экстремумы.
+     * Объём свечи, повторные тесты, сила реакции и согласование таймфреймов
+     * участвуют в рейтинге. Стакан подтверждает зоны, но не заменяет историю.
+     */
     private fun buildHybridLevels(
         bands: List<LiquidityBand>,
         isSupport: Boolean,
@@ -2009,16 +2042,16 @@ class MainActivity : Activity() {
     ): List<HybridLevelInfo?> {
         val candidates = mutableListOf<HybridLevelCandidate>()
         val frameWeights = mapOf(
-            "5m" to 0.7,
-            "15m" to 1.0,
-            "1h" to 1.35,
-            "4h" to 1.7,
-            "1d" to 2.2,
-            "1w" to 2.8
+            "1m" to 0.35,
+            "5m" to 0.60,
+            "15m" to 0.90,
+            "1h" to 1.20,
+            "4h" to 1.65,
+            "1d" to 2.15,
+            "1w" to 2.70,
+            "1M" to 3.10
         )
         val histories = timeframeCandles.toMap()
-
-        // Строим единый рейтинг только по согласованному набору таймфреймов.
         if (!histories.keys.containsAll(requiredLevelTimeframes)) return emptyList()
 
         fun addCandidate(
@@ -2032,13 +2065,10 @@ class MainActivity : Activity() {
             zoneLow: Double = price,
             zoneHigh: Double = price
         ) {
-            if (!price.isFinite() || price <= 0.0) return
+            if (!price.isFinite() || price <= 0.0 || !score.isFinite() || score <= 0.0) return
             if (isSupport && price >= current) return
             if (!isSupport && price <= current) return
 
-            // Объединяем кандидатов только если их реальные ценовые зоны
-            // пересекаются. Фиксированного допуска в долларах или процентах нет:
-            // две самостоятельные близкие зоны остаются разными уровнями.
             val candidateLow = min(zoneLow, price)
             val candidateHigh = max(zoneHigh, price)
             val existing = candidates
@@ -2051,8 +2081,8 @@ class MainActivity : Activity() {
                 existing.price =
                     (existing.price * oldWeight + price * newWeight) /
                     (oldWeight + newWeight)
-                existing.zoneLow = min(existing.zoneLow, min(zoneLow, price))
-                existing.zoneHigh = max(existing.zoneHigh, max(zoneHigh, price))
+                existing.zoneLow = min(existing.zoneLow, candidateLow)
+                existing.zoneHigh = max(existing.zoneHigh, candidateHigh)
                 existing.score += score
                 existing.touches += touches
                 existing.totalUsd += liquidityUsd
@@ -2063,8 +2093,8 @@ class MainActivity : Activity() {
                 candidates.add(
                     HybridLevelCandidate(
                         price = price,
-                        zoneLow = min(zoneLow, price),
-                        zoneHigh = max(zoneHigh, price),
+                        zoneLow = candidateLow,
+                        zoneHigh = candidateHigh,
                         score = score,
                         totalUsd = liquidityUsd,
                         touches = touches,
@@ -2078,9 +2108,8 @@ class MainActivity : Activity() {
             }
         }
 
-        // 1. Технические зоны: локальные экстремумы от 5m до недельного графика.
-        // Недельные pivot дают многолетние исторические поддержки/сопротивления.
-        for (timeframe in listOf("5m", "15m", "1h", "4h", "1d", "1w")) {
+        // 1. Технические зоны на всех масштабах, включая месячную историю.
+        for (timeframe in listOf("1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M")) {
             val history = histories[timeframe] ?: continue
             if (history.size < 7) continue
 
@@ -2106,14 +2135,40 @@ class MainActivity : Activity() {
                 if (isSupport && pivot >= current) continue
                 if (!isSupport && pivot <= current) continue
 
+                // Допуск касания зависит от фактической волатильности данного ТФ,
+                // а не от единого фиксированного процента для всех рынков.
+                val volatilityWindow = history.subList(
+                    max(0, i - 10),
+                    minOf(history.size, i + 11)
+                )
+                val averageRangePct = volatilityWindow
+                    .map { bar ->
+                        (bar.high - bar.low) / bar.close.coerceAtLeast(0.00000001)
+                    }
+                    .average()
+                    .takeIf { it.isFinite() && it > 0.0 } ?: 0.002
+                val touchTolerance = (averageRangePct * 0.35).coerceIn(0.001, 0.012)
+
                 val touches = history.count { bar ->
                     val test = if (isSupport) bar.low else bar.high
-                    abs(test - pivot) / pivot <= 0.0015
+                    abs(test - pivot) / pivot <= touchTolerance
                 }
+
+                val volumeWindow = history.subList(
+                    max(0, i - 20),
+                    minOf(history.size, i + 21)
+                )
+                val averageVolume = volumeWindow
+                    .map { it.volume }
+                    .filter { it.isFinite() && it > 0.0 }
+                    .average()
+                    .takeIf { it.isFinite() && it > 0.0 } ?: candle.volume.coerceAtLeast(1.0)
+                val volumeRatio = (candle.volume.coerceAtLeast(0.0) / averageVolume)
+                    .coerceIn(0.0, 8.0)
 
                 val reactionBars = history.subList(
                     i + 1,
-                    minOf(i + 5, history.size)
+                    minOf(i + 6, history.size)
                 )
                 val reaction = if (reactionBars.isEmpty()) {
                     0.0
@@ -2123,33 +2178,33 @@ class MainActivity : Activity() {
                     (pivot - (reactionBars.minOfOrNull { it.low } ?: pivot)) / pivot
                 }.coerceAtLeast(0.0)
 
-                val recency = i.toDouble() / lastIndex.toDouble()
-                val reactionScore = (reaction * 100.0).coerceAtMost(2.5) * 0.45
+                val recency = i.toDouble() / lastIndex.toDouble().coerceAtLeast(1.0)
+                val touchScore = kotlin.math.ln(1.0 + touches.toDouble()) * 0.85
+                val volumeScore = kotlin.math.ln(1.0 + volumeRatio) * 0.75
+                val reactionScore = (reaction * 100.0).coerceAtMost(5.0) * 0.45
                 val score = weight * (
-                    1.5 + touches * 0.55 + recency * 0.7 + reactionScore
+                    1.0 + touchScore + volumeScore + reactionScore + recency * 0.55
                 )
 
+                val halfWidth = pivot * (touchTolerance * 0.45)
                 addCandidate(
                     price = pivot,
                     score = score,
                     touches = touches,
                     timeframe = timeframe,
                     technical = true,
-                    zoneLow = candle.low,
-                    zoneHigh = candle.high
+                    zoneLow = pivot - halfWidth,
+                    zoneHigh = pivot + halfWidth
                 )
             }
         }
 
-        // 2. Кластеры стаканов объединяются между биржами.
-        // Сильная самостоятельная стена может стать уровнем и без совпадающего pivot.
+        // 2. Объединяем реальные BUY/SELL-кластеры стаканов по биржам.
         val sortedBands = bands.sortedBy { it.low }
         val bookClusters = mutableListOf<LiquidityCluster>()
-
         for (band in sortedBands) {
             val last = bookClusters.lastOrNull()
             val joins = last != null && band.low <= last.high * (1.0 + 0.0007)
-
             if (joins && last != null) {
                 val edge = if (isSupport) band.high else band.low
                 val newTotal = last.totalUsd + band.usd
@@ -2175,13 +2230,9 @@ class MainActivity : Activity() {
             for (cluster in bookClusters) {
                 val bookPrice = cluster.weightedEdge.coerceIn(cluster.low, cluster.high)
                 val relativeStrength = cluster.totalUsd / maxUsd
-                // Отсекаем мелкие случайные заявки относительно крупнейшей
-                // стены текущего снимка. Порог не задаёт расстояние до цены.
                 if (relativeStrength < 0.18) continue
-
                 val bookScore = 4.0 +
                     kotlin.math.ln(1.0 + relativeStrength * 20.0) * 3.0
-
                 addCandidate(
                     price = bookPrice,
                     score = bookScore,
@@ -2195,20 +2246,17 @@ class MainActivity : Activity() {
 
         if (candidates.isEmpty()) return emptyList()
 
-        // Дополнительный вес повторных касаний.
+        // Бонус за совпадение нескольких независимых таймфреймов и повторные тесты.
         candidates.forEach { candidate ->
             candidate.score += kotlin.math.ln(1.0 + candidate.touches.toDouble()) * 0.35
+            candidate.score += (candidate.timeframes.size - 1).coerceAtLeast(0) * 1.8
         }
 
-        // Выбираем три самостоятельные зоны по направлению от текущей цены.
-        // R1 < R2 < R3, а S1 > S2 > S3. Минимального расстояния между ними
-        // НЕТ: близкие, но отдельные зоны сохраняются на своих реальных ценах.
+        // Выбираем три разные зоны в правильном ценовом порядке.
+        // Оценка учитывает силу зоны и удалённость, но не двигает её цену
+        // и не создаёт искусственные уровни на заданном расстоянии.
         val selected = mutableListOf<HybridLevelCandidate>()
-
-        fun chooseNextLevel(
-            distanceScale: Double,
-            minimumScore: Double
-        ): HybridLevelCandidate? {
+        fun chooseNextLevel(distanceScale: Double, minimumScore: Double): HybridLevelCandidate? {
             val previous = selected.lastOrNull()?.price
             val pool = candidates.filter { candidate ->
                 candidate !in selected &&
@@ -2223,22 +2271,20 @@ class MainActivity : Activity() {
             }
             return pool.maxByOrNull { candidate ->
                 val distance = abs(current - candidate.price) / current
-                // Сила зоны учитывается вместе с расстоянием от текущей цены.
-                candidate.score * kotlin.math.exp(-distance / distanceScale)
+                val confluenceBonus = 1.0 + (candidate.timeframes.size - 1).coerceAtLeast(0) * 0.08
+                candidate.score * kotlin.math.exp(-distance / distanceScale) * confluenceBonus
             }?.also { selected.add(it) }
         }
 
-        // Каждый следующий ранг выбирается только за предыдущим по цене.
-        // Нет фиксированных шагов $100/$200/$500 и нет искусственного раздвижения.
-        val nearLevel = chooseNextLevel(0.025, 1.8)
-        val mediumLevel = chooseNextLevel(0.10, 2.5)
-        val deepLevel = chooseNextLevel(0.40, 3.0)
+        val nearLevel = chooseNextLevel(0.035, 1.8)
+        val mediumLevel = chooseNextLevel(0.16, 2.5)
+        val deepLevel = chooseNextLevel(0.45, 3.0)
 
         return listOf(nearLevel, mediumLevel, deepLevel).map { candidate ->
             candidate?.let {
                 val timeframeBonus = it.timeframes.size * 3.0
                 val strength = (
-                    100.0 * (1.0 - Math.exp(-it.score / 34.0)) +
+                    100.0 * (1.0 - Math.exp(-it.score / 38.0)) +
                         timeframeBonus
                     ).toInt().coerceIn(1, 99)
 
@@ -2274,11 +2320,6 @@ class MainActivity : Activity() {
         }
     }
 
-    /**
-     * Оценивает вероятность пробоя конкретного уровня в направлении,
-     * которое отображается в строке: S — вниз, R — вверх.
-     * Использует историю 5m, силу уровня и свежую объединённую ликвидность.
-     */
     private fun calculateOrderBookBreakPressure(
         level: Double,
         isSupport: Boolean,
