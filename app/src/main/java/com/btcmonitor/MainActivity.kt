@@ -181,9 +181,13 @@ class MainActivity : Activity() {
 
     // Контрольный рыночный пример пользователя. Это эталон для аудита алгоритма,
     // а не жёсткие торговые цели: эти цены никогда не подмешиваются в расчёт уровней.
-    private val controlReferenceLevels = mapOf(
-        "R1" to 47956.78, "R2" to 48442.11, "R3" to 58310.58,
-        "S1" to 47499.40, "S2" to 46738.90, "S3" to 41959.55
+    private val analystControlZones = mapOf(
+        "R1" to (48500.0..49000.0),
+        "R2" to (50000.0..52000.0),
+        "R3" to (58000.0..60000.0),
+        "S1" to (45900.0..46200.0),
+        "S2" to (43750.0..44850.0),
+        "S3" to (40800.0..41300.0)
     )
     // Последний набор уровней и свежий снимок объединённых стаканов.
     @Volatile private var activePriceLevels = PriceLevels()
@@ -2922,9 +2926,9 @@ class MainActivity : Activity() {
 
         // Сопоставление с контрольным примером помогает видеть качество модели,
         // но не влияет на выбор цены, вес кандидатов или итоговые уровни.
-        builder.append("КОНТРОЛЬНЫЙ ПРИМЕР (эталон, не торговые цели):\n")
+        builder.append("КОНТРОЛЬНЫЕ ЗОНЫ АНАЛИТИЧЕСКОЙ МОДЕЛИ (ориентир, не фиксированная цель):\\n")
         names.forEach { name ->
-            val reference = controlReferenceLevels[name] ?: return@forEach
+            val reference = analystControlZones[name] ?: return@forEach
             val actual = when (name) {
                 "R1" -> levels.r1
                 "R2" -> levels.r2
@@ -2933,18 +2937,22 @@ class MainActivity : Activity() {
                 "S2" -> levels.s2
                 else -> levels.s3
             }
-            val deviation = actual?.let { (it - reference) / reference * 100.0 }
-            builder.append(name).append(" эталон ").append(formatPrice(reference))
+            builder.append(name).append(" зона ")
+                .append(formatPrice(reference.start)).append("–")
+                .append(formatPrice(reference.endInclusive))
                 .append(" | расчёт ").append(formatPrice(actual))
-            if (deviation != null) {
-                builder.append(" | отклонение ")
-                    .append(String.format(Locale.US, "%+.2f%%", deviation))
+            if (actual == null) {
+                builder.append(" | нет подтверждённой зоны старшего ТФ")
+            } else if (actual in reference) {
+                builder.append(" | ВНУТРИ КОНТРОЛЬНОЙ ЗОНЫ")
             } else {
-                builder.append(" | уровень пока не подтверждён")
+                val edge = if (actual < reference.start) reference.start else reference.endInclusive
+                val deviation = (actual - edge) / edge * 100.0
+                builder.append(" | отклонение от границы ")
+                    .append(String.format(Locale.US, "%+.2f%%", deviation))
             }
-            builder.append("\n")
+            builder.append("\\n")
         }
-        builder.append("\n")
 
         names.forEach { name ->
             val value = when (name) {
@@ -3267,8 +3275,11 @@ class MainActivity : Activity() {
         // Сначала выбираем реальные подтверждённые кластеры по масштабу
         // структуры. Важное отличие: дневной экстремум сам по себе не может
         // стать глубоким недельным/месячным уровнем.
-        val allAvailableFrames = setOf("1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M")
-        val deepFrames = setOf("1w", "1M")
+        // Итоговые уровни отражают дневную/недельную структуру аналитиков.
+        // Младшие ТФ остаются подтверждающими данными, но не назначают уровни.
+        val nearAnalystFrames = setOf("4h", "1d")
+        val mediumAnalystFrames = setOf("1d", "1w")
+        val deepAnalystFrames = setOf("1w", "1M")
 
         fun isOnCorrectSide(candidate: HybridLevelCandidate): Boolean =
             if (isSupport) candidate.price < current else candidate.price > current
@@ -3305,29 +3316,29 @@ class MainActivity : Activity() {
                 .firstOrNull()
         }
 
-        // S1/R1 и S2/R2 ищутся по всей доступной истории от 1m до 1M.
-        // Таймфрейм влияет на вес кандидата, но не исключает его из поиска.
+        // S1/R1 — ближайшая подтверждённая дневная зона 4h/1d.
         val nearLevel = pickNearestConfirmed(
-            frames = allAvailableFrames,
+            frames = nearAnalystFrames,
             previous = null,
             minGapPct = 0.0,
             minScore = 2.8
         )
 
+        // S2/R2 — следующая зона дневной/недельной структуры.
         val mediumLevel = pickNearestConfirmed(
-            frames = allAvailableFrames,
+            frames = mediumAnalystFrames,
             previous = nearLevel,
-            minGapPct = 0.006,
+            minGapPct = 0.025,
             minScore = 3.2
         )
 
-        // S3/R3 — более глубокая зона, обязательно подтверждённая
-        // недельной или месячной структурой.
+        // S3/R3 — только недельные/месячные исторические зоны.
+        // При недостатке старших данных уровень не подменяется внутридневным.
         val deepPrevious = mediumLevel ?: nearLevel
         val deepLevel = pickNearestConfirmed(
-            frames = deepFrames,
+            frames = deepAnalystFrames,
             previous = deepPrevious,
-            minGapPct = 0.010,
+            minGapPct = 0.045,
             minScore = 3.5
         )
 
