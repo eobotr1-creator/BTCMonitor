@@ -57,6 +57,9 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -95,6 +98,69 @@ class MainActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
 
+    // All heavy parsing and market-structure confirmation run away from Android's UI thread.
+    private val dataExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "BTCMonitor-data").apply { isDaemon = true }
+    }
+    // Book snapshots are state snapshots, so only the newest pending one needs processing.
+    private val pendingLiquidityBook = AtomicReference<String?>(null)
+    private val liquidityBookTaskScheduled = AtomicBoolean(false)
+    private val pendingLiquidityMarketData = ConcurrentHashMap<String, String>()
+    private val liquidityMarketTaskScheduled = AtomicBoolean(false)
+
+    private fun enqueueLatestLiquidityBook(json: String) {
+        pendingLiquidityBook.set(json)
+        scheduleLiquidityBookDrain()
+    }
+
+    private fun scheduleLiquidityBookDrain() {
+        if (!liquidityBookTaskScheduled.compareAndSet(false, true)) return
+        dataExecutor.execute {
+            try {
+                while (!destroyed && selectedSymbol == "BTCUSDT") {
+                    val latest = pendingLiquidityBook.getAndSet(null) ?: break
+                    parseLiquidityData(latest)
+                }
+            } finally {
+                liquidityBookTaskScheduled.set(false)
+                if (pendingLiquidityBook.get() != null && !destroyed) {
+                    scheduleLiquidityBookDrain()
+                }
+            }
+        }
+    }
+
+    // Market messages are state snapshots. Keep the newest payload per stream type
+    // instead of allowing a slow device to accumulate an unbounded queue.
+    private fun enqueueLatestLiquidityMarketData(json: String) {
+        val type = try { JSONObject(json).optString("type", "unknown") }
+            catch (_: Exception) { "unknown" }
+        pendingLiquidityMarketData[type] = json
+        scheduleLiquidityMarketDrain()
+    }
+
+    private fun scheduleLiquidityMarketDrain() {
+        if (!liquidityMarketTaskScheduled.compareAndSet(false, true)) return
+        dataExecutor.execute {
+            try {
+                while (!destroyed && selectedSymbol == "BTCUSDT") {
+                    val batch = pendingLiquidityMarketData.entries.toList()
+                    if (batch.isEmpty()) break
+                    batch.forEach { entry ->
+                        if (pendingLiquidityMarketData.remove(entry.key, entry.value)) {
+                            parseLiquidityMarketData(entry.value)
+                        }
+                    }
+                }
+            } finally {
+                liquidityMarketTaskScheduled.set(false)
+                if (pendingLiquidityMarketData.isNotEmpty() && !destroyed) {
+                    scheduleLiquidityMarketDrain()
+                }
+            }
+        }
+    }
+
     @Volatile private var currentPrice = 0.0
     @Volatile private var currentPercent = 0.0
     @Volatile private var selectedSymbol = "BTCUSDT"
@@ -111,9 +177,9 @@ class MainActivity : Activity() {
     private val requiredLevelTimeframes = setOf("1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M")
     // Уровни фиксируются на 15 минут и не следуют за каждой новой ценой.
     @Volatile private var lastLevelCalculationBucket = -1L
-    private val levelStrengths = mutableMapOf<String, Int>()
+    private val levelStrengths = ConcurrentHashMap<String, Int>()
     // Последний набор уровней и свежий снимок объединённых стаканов.
-    private var activePriceLevels = PriceLevels()
+    @Volatile private var activePriceLevels = PriceLevels()
     @Volatile private var latestBidBands: List<LiquidityBand> = emptyList()
     @Volatile private var latestAskBands: List<LiquidityBand> = emptyList()
     @Volatile private var latestLiquidityUpdateAt = 0L
@@ -1952,19 +2018,15 @@ class MainActivity : Activity() {
             addJavascriptInterface(object {
                 @JavascriptInterface
                 fun onLiquidityLevels(json: String) {
-                    handler.post {
-                        if (!destroyed && selectedSymbol == "BTCUSDT") {
-                            parseLiquidityData(json)
-                        }
+                    if (!destroyed && selectedSymbol == "BTCUSDT") {
+                        enqueueLatestLiquidityBook(json)
                     }
                 }
 
                 @JavascriptInterface
                 fun onLiquidityMarketData(json: String) {
-                    handler.post {
-                        if (!destroyed && selectedSymbol == "BTCUSDT") {
-                            parseLiquidityMarketData(json)
-                        }
+                    if (!destroyed && selectedSymbol == "BTCUSDT") {
+                        enqueueLatestLiquidityMarketData(json)
                     }
                 }
 
@@ -2356,7 +2418,11 @@ class MainActivity : Activity() {
                                 }
                                 lastCoinLoreFetchAt = System.currentTimeMillis()
                                 externalPriceLevels = parsed
-                                applyExternalLevelConfirmations()
+                                dataExecutor.execute {
+                                    if (!destroyed && selectedSymbol == "BTCUSDT") {
+                                        applyExternalLevelConfirmations()
+                                    }
+                                }
                             }
                         }
                     }
@@ -2791,7 +2857,7 @@ class MainActivity : Activity() {
         }
 
         fun v(name: String) = vals[name]
-        activePriceLevels = PriceLevels(
+        val updatedLevels = PriceLevels(
             s1=v("S1"), s2=v("S2"), s3=v("S3"), r1=v("R1"), r2=v("R2"), r3=v("R3"),
             s1Low=zones["S1"]?.first, s1High=zones["S1"]?.second,
             s2Low=zones["S2"]?.first, s2High=zones["S2"]?.second,
@@ -2800,7 +2866,13 @@ class MainActivity : Activity() {
             r2Low=zones["R2"]?.first, r2High=zones["R2"]?.second,
             r3Low=zones["R3"]?.first, r3High=zones["R3"]?.second,
             evidence=evidence, updatedAt=base.updatedAt)
-        showSupportResistance(activePriceLevels)
+        activePriceLevels = updatedLevels
+        // Only the final lightweight view update returns to the main thread.
+        handler.post {
+            if (!destroyed && selectedSymbol == "BTCUSDT") {
+                showSupportResistance(updatedLevels)
+            }
+        }
     }
 
     private fun showLevelSourcesDialog() {
@@ -3648,6 +3720,9 @@ class MainActivity : Activity() {
         client.dispatcher.cancelAll()
         client.connectionPool.evictAll()
         client.dispatcher.executorService.shutdown()
+        pendingLiquidityBook.set(null)
+        pendingLiquidityMarketData.clear()
+        dataExecutor.shutdownNow()
 
         super.onDestroy()
     }
