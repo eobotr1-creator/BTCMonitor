@@ -2686,7 +2686,7 @@ class MainActivity : Activity() {
             "1M" to 2.45
         )
         val histories = timeframeCandles.toMap()
-        if (!histories.keys.containsAll(requiredLevelTimeframes)) return emptyList()
+        if (histories.isEmpty()) return emptyList()
 
         // Соседние экстремумы объединяются в одну рыночную зону,
         // даже если их узкие свечные диапазоны не пересекаются.
@@ -2893,8 +2893,7 @@ class MainActivity : Activity() {
         // Сначала выбираем реальные подтверждённые кластеры по масштабу
         // структуры. Важное отличие: дневной экстремум сам по себе не может
         // стать глубоким недельным/месячным уровнем.
-        val nearFrames = setOf("15m", "1h")
-        val mediumFrames = setOf("4h", "1d")
+        val allAvailableFrames = setOf("1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M")
         val deepFrames = setOf("1w", "1M")
 
         fun isOnCorrectSide(candidate: HybridLevelCandidate): Boolean =
@@ -2932,26 +2931,24 @@ class MainActivity : Activity() {
                 .firstOrNull()
         }
 
-        // S1/R1: подтверждённая локальная структура 15m/1h.
+        // S1/R1 и S2/R2 ищутся по всей доступной истории от 1m до 1M.
+        // Таймфрейм влияет на вес кандидата, но не исключает его из поиска.
         val nearLevel = pickNearestConfirmed(
-            frames = nearFrames,
+            frames = allAvailableFrames,
             previous = null,
             minGapPct = 0.0,
             minScore = 2.8
         )
 
-        // S2/R2: только промежуточная структура 4h/1d.
-        // Не допускаем выдавать соседнюю свечную отметку за новый уровень.
         val mediumLevel = pickNearestConfirmed(
-            frames = mediumFrames,
+            frames = allAvailableFrames,
             previous = nearLevel,
             minGapPct = 0.006,
             minScore = 3.2
         )
 
-        // S3/R3: обязательное подтверждение недельной или месячной истории.
-        // Если такой зоны нет, оставляем уровень пустым вместо подстановки
-        // ещё одного дневного экстремума.
+        // S3/R3 — более глубокая зона, обязательно подтверждённая
+        // недельной или месячной структурой.
         val deepPrevious = mediumLevel ?: nearLevel
         val deepLevel = pickNearestConfirmed(
             frames = deepFrames,
