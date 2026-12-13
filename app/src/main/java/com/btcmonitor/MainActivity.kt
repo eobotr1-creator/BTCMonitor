@@ -122,6 +122,8 @@ class MainActivity : Activity() {
     @Volatile private var coinLoreStatus = "Ожидание внешней аналитики CoinLore"
     @Volatile private var coinLoreUpdatedAt = "—"
     @Volatile private var lastExternalConfirmationAt = 0L
+    private val crossExchangeCandles = ConcurrentHashMap<String, ConcurrentHashMap<String, List<Candle>>>()
+    @Volatile private var crossExchangeStatus = "Ожидание Bybit и OKX"
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
     private val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
     private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа")
@@ -1517,6 +1519,7 @@ class MainActivity : Activity() {
             timeframeRequestGeneration++
             levelCandles.clear()
             timeframeCandles.clear()
+            crossExchangeCandles.clear()
             return
         }
 
@@ -1525,6 +1528,8 @@ class MainActivity : Activity() {
         // Начинаем новый согласованный набор без смеси новых и устаревших свечей.
         timeframeCandles.clear()
         levelCandles.clear()
+        crossExchangeCandles.clear()
+        fetchCrossExchangeCandles(symbol)
 
         // Ближние уровни: 5m/15m/1h. Средние: 4h/1d.
         // Глобальные уровни: дневная история за ~2,7 года и недельная за ~10 лет.
@@ -1618,6 +1623,136 @@ class MainActivity : Activity() {
                 }
             })
         }
+    }
+
+
+    private fun fetchCrossExchangeCandles(symbol: String) {
+        val feeds = listOf(
+            Triple("Bybit", "https://api.bybit.com/v5/market/kline?category=spot&symbol=$symbol&interval=", listOf("60", "240", "D", "W")),
+            Triple("OKX", "https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT&bar=", listOf("1H", "4H", "1D", "1W"))
+        )
+        val total = feeds.sumOf { it.third.size }
+        val failed = java.util.concurrent.atomic.AtomicInteger(0)
+        val completed = java.util.concurrent.atomic.AtomicInteger(0)
+        feeds.forEach { (venue, prefix, intervals) ->
+            intervals.forEach { interval ->
+                val url = if (venue == "Bybit") prefix + interval + "&limit=200" else prefix + interval + "&limit=200"
+                val request = Request.Builder().url(url).header("User-Agent", "BTCMonitor/2.3").build()
+                client.newCall(request).enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: java.io.IOException) {
+                        failed.incrementAndGet()
+                        if (completed.incrementAndGet() == total) crossExchangeStatus =
+                            "Bybit/OKX: " + (total - failed.get()) + "/" + total + " наборов"
+                    }
+                    override fun onResponse(call: Call, response: Response) {
+                        try {
+                            response.use {
+                                if (!it.isSuccessful) {
+                                    failed.incrementAndGet()
+                                    return
+                                }
+                                val root = JSONObject(it.body?.string() ?: return)
+                                val rows = if (venue == "Bybit") root.optJSONObject("result")?.optJSONArray("list")
+                                    else root.optJSONArray("data")
+                                if (rows == null) {
+                                    failed.incrementAndGet()
+                                    return
+                                }
+                                val loaded = mutableListOf<Candle>()
+                                for (i in 0 until rows.length()) {
+                                    val row = rows.optJSONArray(i) ?: continue
+                                    if (row.length() < 6) continue
+                                    loaded.add(Candle(
+                                        row.getString(0).toLong(),
+                                        row.getString(1).toDouble(),
+                                        row.getString(2).toDouble(),
+                                        row.getString(3).toDouble(),
+                                        row.getString(4).toDouble(),
+                                        row.getString(5).toDouble()
+                                    ))
+                                }
+                                if (loaded.size >= 20) {
+                                    val frame = when (interval) {
+                                        "60", "1H" -> "1h"
+                                        "240", "4H" -> "4h"
+                                        "D", "1D" -> "1d"
+                                        else -> "1w"
+                                    }
+                                    handler.post {
+                                        if (!destroyed && selectedSymbol == symbol) {
+                                            crossExchangeCandles.getOrPut(venue) { ConcurrentHashMap() }[frame] =
+                                                loaded.sortedBy { candle -> candle.time }
+                                        }
+                                    }
+                                } else failed.incrementAndGet()
+                            }
+                        } catch (_: Exception) {
+                            failed.incrementAndGet()
+                        } finally {
+                            if (completed.incrementAndGet() == total) {
+                                crossExchangeStatus = "Bybit/OKX: " + (total - failed.get()) + "/" + total + " наборов"
+                            }
+                        }
+                    }
+                })
+            }
+        }
+    }
+
+    private data class MethodConfirmation(val matches: Int, val details: String)
+
+    // Full Swing: подтверждённые экстремумы с двумя свечами слева и справа.
+    private fun findFullSwingConfirmations(level: Double, isSupport: Boolean): MethodConfirmation {
+        var matches = 0
+        val details = mutableListOf<String>()
+        crossExchangeCandles.forEach { (venue, frames) ->
+            listOf("1h", "4h", "1d", "1w").forEach frameLoop@ { frame ->
+                val history = frames[frame] ?: return@frameLoop
+                if (history.size < 5) return@frameLoop
+                var found = 0
+                for (i in 2 until history.size - 2) {
+                    val c = history[i]
+                    val swing = if (isSupport)
+                        c.low <= history[i - 1].low && c.low <= history[i - 2].low &&
+                            c.low < history[i + 1].low && c.low < history[i + 2].low
+                    else
+                        c.high >= history[i - 1].high && c.high >= history[i - 2].high &&
+                            c.high > history[i + 1].high && c.high > history[i + 2].high
+                    val point = if (isSupport) c.low else c.high
+                    if (swing && kotlin.math.abs(point - level) / level <= 0.004) found++
+                }
+                if (found > 0) {
+                    matches++
+                    details.add("$venue $frame: $found swing")
+                }
+            }
+        }
+        return MethodConfirmation(matches, details.joinToString("; "))
+    }
+
+    // Classic floor pivots рассчитываются по предыдущей закрытой свече.
+    private fun findClassicPivotConfirmations(level: Double, isSupport: Boolean): MethodConfirmation {
+        var matches = 0
+        val details = mutableListOf<String>()
+        crossExchangeCandles.forEach { (venue, frames) ->
+            listOf("1d", "1w").forEach frameLoop@ { frame ->
+                val history = frames[frame] ?: return@frameLoop
+                if (history.size < 2) return@frameLoop
+                val p = history[history.lastIndex - 1]
+                val pp = (p.high + p.low + p.close) / 3.0
+                val range = p.high - p.low
+                val levels = if (isSupport)
+                    listOf(2.0 * pp - p.high, pp - range, p.low - 2.0 * (p.high - pp))
+                else
+                    listOf(2.0 * pp - p.low, pp + range, p.high + 2.0 * (pp - p.low))
+                val nearest = levels.minByOrNull { kotlin.math.abs(it - level) } ?: return@frameLoop
+                if (kotlin.math.abs(nearest - level) / level <= 0.004) {
+                    matches++
+                    details.add("$venue $frame: " + formatPrice(nearest))
+                }
+            }
+        }
+        return MethodConfirmation(matches, details.joinToString("; "))
     }
 
     private fun fetchCandles() {
@@ -2273,11 +2408,18 @@ class MainActivity : Activity() {
             val sources = current.sources.toMutableList()
             if (local != null) sources.add("Binance (свечи)")
             if (bookMatch) sources.add("LiquidityMapper (стаканы нескольких бирж)")
+            val swing = findFullSwingConfirmations(level, isSupport)
+            val pivot = findClassicPivotConfirmations(level, isSupport)
+            if (swing.matches > 0) sources.add("Full Swing (" + swing.matches + " совпадений)")
+            if (pivot.matches > 0) sources.add("Classic Pivot Points (" + pivot.matches + " совпадений)")
             evidence[name] = current.copy(
                 sources = sources.distinct(),
                 details = current.details +
                     (if (local != null) "; Binance: совпадение со свечной структурой" else "; Binance: совпадение не найдено") +
-                    (if (bookMatch) "; стаканы: есть кластер рядом с зоной" else "; стаканы: подтверждение не найдено")
+                    (if (bookMatch) "; стаканы: есть кластер рядом с зоной" else "; стаканы: подтверждение не найдено") +
+                    "; Full Swing: " + if (swing.matches > 0) swing.details else "совпадений нет" +
+                    "; Classic Pivot Points: " + if (pivot.matches > 0) pivot.details else "совпадений нет" +
+                    "; Другие биржи: " + crossExchangeStatus
             )
             val baseStrength = when (current.strength) {
                 "Strong" -> 78
