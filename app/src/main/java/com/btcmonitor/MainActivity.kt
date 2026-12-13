@@ -499,10 +499,10 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        sourceInfoRow.addView(View(this), LinearLayout.LayoutParams(0, dp(34), 1f))
+        sourceInfoRow.addView(View(this), LinearLayout.LayoutParams(0, dp(26), 1f))
         val sourceInfoButton = TextView(this).apply {
             text = "i"
-            textSize = 15f
+            textSize = 13f
             setTextColor(white)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -516,10 +516,10 @@ class MainActivity : Activity() {
             contentDescription = "Источники и подтверждения ценовых уровней"
             setOnClickListener { showLevelSourcesDialog() }
         }
-        sourceInfoRow.addView(sourceInfoButton, LinearLayout.LayoutParams(dp(28), dp(28)))
+        sourceInfoRow.addView(sourceInfoButton, LinearLayout.LayoutParams(dp(24), dp(24)))
         // Сжатые строки освобождают место; весь выигрыш добавлен над R1.
         // Нижняя граница панели остаётся прежней, поэтому S3 не сдвигается.
-        levelsPanel.addView(sourceInfoRow, LinearLayout.LayoutParams(-1, dp(34)))
+        levelsPanel.addView(sourceInfoRow, LinearLayout.LayoutParams(-1, dp(26)))
 
         fun makeLevelRow(
             name: String,
@@ -1377,13 +1377,13 @@ class MainActivity : Activity() {
             null, null, null
         )
 
-        setLevelText(s1View, "S1", null, red)
-        setLevelText(s2View, "S2", null, red)
-        setLevelText(s3View, "S3", null, red)
+        setLevelText(s1View, "S1", null, green)
+        setLevelText(s2View, "S2", null, green)
+        setLevelText(s3View, "S3", null, green)
 
-        setLevelText(r1View, "R1", null, green)
-        setLevelText(r2View, "R2", null, green)
-        setLevelText(r3View, "R3", null, green)
+        setLevelText(r1View, "R1", null, red)
+        setLevelText(r2View, "R2", null, red)
+        setLevelText(r3View, "R3", null, red)
         levelStrengths.clear()
         activePriceLevels = PriceLevels()
         externalPriceLevels = PriceLevels()
@@ -3206,12 +3206,12 @@ class MainActivity : Activity() {
         activePriceLevels = levels
         lastProbabilityCalculationAt = System.currentTimeMillis()
 
-        setLevelText(s1View, "S1", levels.s1, red, levels.s1Low, levels.s1High)
-        setLevelText(s2View, "S2", levels.s2, red, levels.s2Low, levels.s2High)
-        setLevelText(s3View, "S3", levels.s3, red, levels.s3Low, levels.s3High)
-        setLevelText(r1View, "R1", levels.r1, green, levels.r1Low, levels.r1High)
-        setLevelText(r2View, "R2", levels.r2, green, levels.r2Low, levels.r2High)
-        setLevelText(r3View, "R3", levels.r3, green, levels.r3Low, levels.r3High)
+        setLevelText(s1View, "S1", levels.s1, green, levels.s1Low, levels.s1High)
+        setLevelText(s2View, "S2", levels.s2, green, levels.s2Low, levels.s2High)
+        setLevelText(s3View, "S3", levels.s3, green, levels.s3Low, levels.s3High)
+        setLevelText(r1View, "R1", levels.r1, red, levels.r1Low, levels.r1High)
+        setLevelText(r2View, "R2", levels.r2, red, levels.r2Low, levels.r2High)
+        setLevelText(r3View, "R3", levels.r3, red, levels.r3Low, levels.r3High)
 
         val levelPrices = mapOf(
             "S1" to levels.s1, "S2" to levels.s2, "S3" to levels.s3,
