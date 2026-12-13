@@ -2717,10 +2717,9 @@ class MainActivity : Activity() {
             listOf("1d", "1w").forEach { frame -> frames[frame]?.let { pivots(venue, frame, it) } }
         }
 
-        // Глубина S3 адаптируется к текущей недельной волатильности BTC.
-        // Используем диапазон недельных свечей нескольких бирж, а не фиксированный
-        // процент от цены. Верхний предел не позволяет выбирать экстремумы из
-        // далёких исторических циклов.
+        // Глубина S3/R3 адаптируется к недельной волатильности BTC.
+        // Допускаем исторические зоны дальше 25%: глубокая структура может
+        // находиться существенно ниже/выше текущей цены, если подтверждена.
         val weeklyVolatilitySamples = mutableListOf<Double>()
         (timeframeCandles["1w"]?.let { listOf(it) } ?: emptyList<List<Candle>>())
             .plus(crossExchangeCandles.values.mapNotNull { it["1w"] })
@@ -2732,7 +2731,7 @@ class MainActivity : Activity() {
             }
         val weeklyVolatility = weeklyVolatilitySamples.average()
             .takeIf { it.isFinite() && it > 0.0 } ?: 0.06
-        val s3MaxDistancePct = (weeklyVolatility * 3.0).coerceIn(0.12, 0.25)
+        val s3MaxDistancePct = (weeklyVolatility * 5.0).coerceIn(0.18, 0.50)
 
         fun select(support: Boolean): List<Pair<String, Cluster>> {
             val sorted = candidates.filter { it.support == support }.sortedBy { it.price }
@@ -2772,10 +2771,13 @@ class MainActivity : Activity() {
                     else cluster.price >= previous.price + gap
             }
 
+            // Таймфреймы не назначают уровень в фиксированную категорию.
+            // Каждый кластер может стать S1/S2/S3 или R1/R2/R3 по своему
+            // реальному расстоянию от цены, подтверждениям и рыночной структуре.
+            // Старшие периоды влияют только на вес кандидата, а не на допуск.
             fun nearestEligible(
                 previous: Cluster?,
-                deepOnly: Boolean = false,
-                preferredTier: String? = null
+                deepOnly: Boolean = false
             ): Cluster? {
                 return ordered.asSequence()
                     .filter { it !in used && isFarEnough(it, previous) }
@@ -2791,45 +2793,28 @@ class MainActivity : Activity() {
                             confirmed(cluster) || cluster.score >= 1.5
                         }
                     }
-                    .filter { cluster ->
-                        if (preferredTier == null) return@filter true
-                        // CoinLore публикует агрегированные уровни нескольких ТФ,
-                        // поэтому его свежие подтверждённые зоны допустимы в обоих слоях.
-                        val hasCoinLore = cluster.items.any { it.source == "CoinLore" }
-                        when (preferredTier) {
-                            "near" -> hasCoinLore || cluster.items.any {
-                                it.frame in setOf("1m", "5m", "15m", "1h")
-                            }
-                            "medium" -> hasCoinLore || cluster.items.any {
-                                it.frame in setOf("4h", "1d", "1w", "1M")
-                            }
-                            else -> true
-                        }
-                    }
                     .minByOrNull { kotlin.math.abs(it.price - price) }
             }
 
-            // S1/R1 сначала ищутся в ближней структуре. Если в ней нет
-            // подтверждённой зоны, алгоритм использует лучший доступный кандидат.
-            val first = nearestEligible(null, preferredTier = "near")
-                ?: nearestEligible(null)
+            // Ближний уровень — ближайший подтверждённый кластер из ВСЕЙ
+            // доступной истории, без фильтра 5m/15m/1h.
+            val first = nearestEligible(null)
             if (first != null) {
                 used.add(first)
                 result.add(labels[0] to first)
             }
 
-            // S2/R2 в первую очередь отражают среднесрочную структуру 4h/1d
-            // и старше, а не второй близкий внутридневной экстремум.
-            val second = nearestEligible(first, preferredTier = "medium")
-                ?: nearestEligible(first)
+            // Средний уровень — следующая независимая зона из всей истории,
+            // а не обязательный кандидат только из 4h/1d/1w.
+            val second = nearestEligible(first)
             if (second != null) {
                 used.add(second)
                 result.add(labels[1] to second)
             }
 
-            // Третий уровень — следующая подтверждённая недельная/месячная
-            // зона в адаптивном диапазоне волатильности. Правило симметрично
-            // для поддержки и сопротивления; неподтверждённый экстремум не выводим.
+            // Третий уровень — следующая подтверждённая глубокая недельная/
+            // месячная зона. Порог адаптивен и допускает удалённые исторические
+            // уровни; неподтверждённый экстремум не выводим.
             val third = nearestEligible(second ?: first, deepOnly = true)
             if (third != null) {
                 used.add(third)
