@@ -48,7 +48,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import okhttp3.*
-import org.jsoup.Jsoup
+import android.text.Html
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -2040,7 +2040,15 @@ class MainActivity : Activity() {
                             return
                         }
                         val html = it.body?.string() ?: return
-                        val pageText = Jsoup.parse(html).text()
+                        val normalizedHtml = html
+                            .replace(Regex("(?i)</t[dh]>"), " ")
+                            .replace(Regex("(?i)</tr>"), " ")
+                        @Suppress("DEPRECATION")
+                        val pageText = (if (Build.VERSION.SDK_INT >= 24) {
+                            Html.fromHtml(normalizedHtml, Html.FROM_HTML_MODE_LEGACY)
+                        } else {
+                            Html.fromHtml(normalizedHtml)
+                        }).toString().replace(Regex("\\s+"), " ")
                         val referencePrice = currentPrice.takeIf { it > 0.0 } ?: run {
                             Regex("""\$([0-9,]+(?:\.[0-9]+)?)\s+[+-]?[0-9.]+%\s+24h""")
                                 .find(pageText)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
