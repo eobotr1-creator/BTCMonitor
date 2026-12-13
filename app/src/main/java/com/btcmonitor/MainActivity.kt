@@ -127,6 +127,7 @@ class MainActivity : Activity() {
     @Volatile private var latestLiquidityLiquidationLongUsd = 0.0
     @Volatile private var latestLiquidityLiquidationShortUsd = 0.0
     @Volatile private var latestLiquidityMarketDataAt = 0L
+    private val liquidityBandFirstSeen = ConcurrentHashMap<String, Long>()
 
     private var lastProbabilityCalculationAt = 0L
     @Volatile private var lastCoinLoreFetchAt = 0L
@@ -1909,14 +1910,17 @@ class MainActivity : Activity() {
         val timestamp: Long = 0L,
         val coarse: Boolean = false,
         val step: Double? = null,
-        val epoch: Long? = null
+        val epoch: Long? = null,
+        val ageMs: Long = 0L
     )
 
     private data class LiquidityCluster(
         var low: Double,
         var high: Double,
         var weightedEdge: Double,
-        var totalUsd: Double
+        var totalUsd: Double,
+        val venues: MutableSet<String> = mutableSetOf(),
+        var oldestTimestamp: Long = Long.MAX_VALUE
     )
 
     /**
@@ -2234,7 +2238,10 @@ class MainActivity : Activity() {
                     ) continue
 
                     if (isBid && high < price) {
-                        destination.add(LiquidityBand(low, high, usd, venue = currentVenue, timestamp = currentTimestamp, coarse = currentCoarse, step = currentStep, epoch = currentEpoch))
+                        val bandKey = currentVenue + "|" + (if (isBid) "B" else "A") + "|" + (((low + high) / 2.0 / 50.0).toLong())
+                        val firstSeen = liquidityBandFirstSeen.putIfAbsent(bandKey, System.currentTimeMillis())
+                            ?: liquidityBandFirstSeen[bandKey] ?: System.currentTimeMillis()
+                        destination.add(LiquidityBand(low, high, usd, venue = currentVenue, timestamp = currentTimestamp, coarse = currentCoarse, step = currentStep, epoch = currentEpoch, ageMs = (System.currentTimeMillis() - firstSeen).coerceAtLeast(0L)))
                         acceptedBidLevels++
                     } else if (!isBid && low > price) {
                         destination.add(LiquidityBand(low, high, usd, venue = currentVenue, timestamp = currentTimestamp, coarse = currentCoarse, step = currentStep, epoch = currentEpoch))
@@ -2263,6 +2270,10 @@ class MainActivity : Activity() {
             latestBidBands = bids.toList()
             latestAskBands = asks.toList()
             latestLiquidityUpdateAt = System.currentTimeMillis()
+            val activeBandKeys = (bids.map { it.venue + "|B|" + (((it.low + it.high) / 2.0 / 50.0).toLong()) } +
+                asks.map { it.venue + "|A|" + (((it.low + it.high) / 2.0 / 50.0).toLong()) }).toSet()
+            liquidityBandFirstSeen.keys.removeAll { it !in activeBandKeys }
+            if (liquidityBandFirstSeen.size > 6000) liquidityBandFirstSeen.clear()
 
             val loadedFrames = timeframeCandles.keys.intersect(requiredLevelTimeframes).size
             // Не блокируем уровни из-за отсутствия одного ТФ: расчёт использует
@@ -2991,6 +3002,8 @@ class MainActivity : Activity() {
             if (joins && last != null) {
                 val edge = if (isSupport) band.high else band.low
                 val newTotal = last.totalUsd + band.usd
+                last.venues.add(band.venue)
+                last.oldestTimestamp = min(last.oldestTimestamp, band.timestamp.takeIf { it > 0L } ?: Long.MAX_VALUE)
                 last.weightedEdge =
                     (last.weightedEdge * last.totalUsd + edge * band.usd) / newTotal
                 last.totalUsd = newTotal
@@ -3002,7 +3015,9 @@ class MainActivity : Activity() {
                         low = band.low,
                         high = band.high,
                         weightedEdge = if (isSupport) band.high else band.low,
-                        totalUsd = band.usd
+                        totalUsd = band.usd,
+                        venues = mutableSetOf(band.venue),
+                        oldestTimestamp = band.timestamp.takeIf { it > 0L } ?: Long.MAX_VALUE
                     )
                 )
             }
@@ -3014,8 +3029,14 @@ class MainActivity : Activity() {
                 val bookPrice = cluster.weightedEdge.coerceIn(cluster.low, cluster.high)
                 val relativeStrength = cluster.totalUsd / maxUsd
                 if (relativeStrength < 0.18) continue
-                val bookScore = 4.0 +
-                    kotlin.math.ln(1.0 + relativeStrength * 20.0) * 3.0
+                val exchangeBonus = (cluster.venues.size - 1).coerceAtLeast(0) * 1.5
+                val persistenceMs = bands.asSequence()
+                    .filter { it.low <= cluster.high && it.high >= cluster.low }
+                    .maxOfOrNull { it.ageMs } ?: 0L
+                val persistenceBonus = (persistenceMs / 30_000.0).coerceIn(0.0, 4.0)
+                val bookScore = 3.0 +
+                    kotlin.math.ln(1.0 + relativeStrength * 20.0) * 2.5 +
+                    exchangeBonus + persistenceBonus
                 addCandidate(
                     price = bookPrice,
                     score = bookScore,
