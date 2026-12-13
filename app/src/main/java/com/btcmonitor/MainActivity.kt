@@ -2442,7 +2442,9 @@ class MainActivity : Activity() {
             .append(levels.updatedAt.ifBlank { coinLoreUpdatedAt })
             .append("\n")
         builder.append("Состояние: ").append(coinLoreStatus).append("\n")
-        builder.append("Биржи стаканов: ").append(liquidityVenueDiagnostics).append("\n\n")
+        builder.append("Биржи стаканов: ").append(liquidityVenueDiagnostics).append("\n")
+        builder.append("История свечей: Binance + ").append(crossExchangeStatus).append("\n")
+        builder.append("Методы подтверждения: Full Swing (свинги 2+2), Classic Pivot Points (по предыдущим закрытым дневным/недельным свечам).\n\n")
 
         names.forEach { name ->
             val value = when (name) {
