@@ -2676,7 +2676,7 @@ class MainActivity : Activity() {
                         (e?.touches ?: 0).coerceAtMost(10) * 0.15)
             }
 
-        val weights = mapOf("5m" to 0.4, "15m" to 0.7, "1h" to 1.0, "4h" to 1.5,
+        val weights = mapOf("1m" to 0.25, "5m" to 0.4, "15m" to 0.7, "1h" to 1.0,
             "1d" to 2.0, "1w" to 2.7, "1M" to 3.2)
         fun swings(source: String, frame: String, bars: List<Candle>) {
             if (bars.size < 5) return
@@ -2710,10 +2710,9 @@ class MainActivity : Activity() {
             listOf("1d", "1w").forEach { frame -> frames[frame]?.let { pivots(venue, frame, it) } }
         }
 
-        // Объединяем близкие ценовые сигналы в зоны, но назначаем горизонты
-        // по источнику структуры, а не просто по расстоянию от текущей цены.
-        // Это не позволяет трём соседним внутридневным экстремумам стать
-        // одновременно S1/S2/S3 или R1/R2/R3.
+        // Объединяем сигналы всех периодов в ценовые зоны. Номер уровня
+        // определяется расстоянием и независимыми подтверждениями, не ТФ.
+        val clusterCounts = mutableMapOf<String, Int>()
         fun select(support: Boolean): List<Pair<String, Cluster>> {
             val sorted = candidates.filter { it.support == support }.sortedBy { it.price }
             val clusters = mutableListOf<Cluster>()
@@ -2788,7 +2787,6 @@ class MainActivity : Activity() {
             return result
         }
 
-        val clusterCounts = mutableMapOf<String, Int>()
         val chosen = select(true) + select(false)
         val vals = mutableMapOf<String, Double>()
         val zones = mutableMapOf<String, Pair<Double, Double>>()
@@ -2882,7 +2880,7 @@ class MainActivity : Activity() {
             .append(levels.updatedAt.ifBlank { coinLoreUpdatedAt })
             .append("\n")
         builder.append("Свежесть по периодам (проверка перед расчётом):\n")
-            .append(externalPriceLevels.sourceDiagnostics.ifBlank { "Проверка ещё не выполнена" })
+            .append(levels.sourceDiagnostics.ifBlank { "Проверка ещё не выполнена" })
             .append("\n")
         builder.append("Состояние: ").append(coinLoreStatus).append("\n")
         builder.append("Биржи стаканов: ").append(liquidityVenueDiagnostics).append("\n")
