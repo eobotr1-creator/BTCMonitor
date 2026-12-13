@@ -71,6 +71,8 @@
                         timestamp: book.timestamp,
                         coarse: book.coarse,
                         step: book.step || null,
+                        epoch: book.epoch || null,
+                        touch: book.touch ? { lo: book.touch.lo, hi: book.touch.hi } : null,
 
                         bids: {
                             lo: Array.from(book.bids.lo),
@@ -90,6 +92,68 @@
                     coin: currentCoin,
                     asOf: asOf,
                     books: result
+                });
+            };
+
+            // Подключаем дополнительные потоки оригинального движка.
+            // Данные передаются только по мере появления, без повторного опроса.
+            engine.onPrints = function (items) {
+                if (!stopped && items && items.length) {
+                    sendToAndroid("onLiquidityMarketData", {
+                        coin: currentCoin, type: "prints", payload: items
+                    });
+                }
+            };
+
+            engine.onLiquidations = function (items) {
+                if (!stopped && items && items.length) {
+                    sendToAndroid("onLiquidityMarketData", {
+                        coin: currentCoin, type: "liquidations", payload: items
+                    });
+                }
+            };
+
+            engine.onFlow = function (items) {
+                if (!stopped && items && items.length) {
+                    sendToAndroid("onLiquidityMarketData", {
+                        coin: currentCoin, type: "flow", payload: items
+                    });
+                }
+            };
+
+            engine.onAbsorption = function (found) {
+                if (!stopped && found) {
+                    sendToAndroid("onLiquidityMarketData", {
+                        coin: currentCoin, type: "absorption", payload: found
+                    });
+                }
+            };
+
+            engine.onOiLive = function (instrumentId, reading) {
+                if (!stopped && reading) {
+                    sendToAndroid("onLiquidityMarketData", {
+                        coin: currentCoin, type: "oi",
+                        payload: { instrumentId: instrumentId, reading: reading }
+                    });
+                }
+            };
+
+            engine.onTape = function (batch) {
+                if (stopped || !batch) return;
+                sendToAndroid("onLiquidityMarketData", {
+                    coin: currentCoin,
+                    type: "tape",
+                    payload: {
+                        seq: batch.seq,
+                        dropped: batch.dropped,
+                        ids: batch.ids,
+                        inst: Array.from(batch.inst || []),
+                        t: Array.from(batch.t || []),
+                        price: Array.from(batch.price || []),
+                        usd: Array.from(batch.usd || []),
+                        lo: Array.from(batch.lo || []),
+                        hi: Array.from(batch.hi || [])
+                    }
                 });
             };
 
