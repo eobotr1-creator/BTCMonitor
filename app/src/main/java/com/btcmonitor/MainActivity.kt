@@ -177,16 +177,6 @@ class MainActivity : Activity() {
     private val requiredLevelTimeframes = setOf("1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M")
     private val levelStrengths = ConcurrentHashMap<String, Int>()
 
-    // Контрольный рыночный пример пользователя. Это эталон для аудита алгоритма,
-    // а не жёсткие торговые цели: эти цены никогда не подмешиваются в расчёт уровней.
-    private val analystControlZones = mapOf(
-        "R1" to (48500.0..49000.0),
-        "R2" to (50000.0..52000.0),
-        "R3" to (58000.0..60000.0),
-        "S1" to (45900.0..46200.0),
-        "S2" to (43750.0..44850.0),
-        "S3" to (40800.0..41300.0)
-    )
     // Последний набор уровней и свежий снимок объединённых стаканов.
     @Volatile private var activePriceLevels = PriceLevels()
     @Volatile private var latestBidBands: List<LiquidityBand> = emptyList()
@@ -2855,6 +2845,32 @@ class MainActivity : Activity() {
                 append(" | кластеров сопротивления: ").append(clusterCounts["R"] ?: 0)
                 append("\nИсточники кандидатов: ")
                 append(candidates.groupBy { it.source }.entries.joinToString("; ") { it.key + " — " + it.value.size })
+                append("\nКандидаты по периодам: ")
+                append(candidates.groupBy { it.frame }.entries.sortedBy { it.key }
+                    .joinToString("; ") { it.key + " — " + it.value.size })
+                append("\nЗагруженные свечи Binance: ")
+                append(timeframeCandles.entries.sortedBy { it.key }
+                    .joinToString("; ") { it.key + " — " + it.value.size }.ifBlank { "нет" })
+                append("\nДругие биржи: ").append(crossExchangeStatus)
+                val now = System.currentTimeMillis()
+                val bookAge = if (latestLiquidityUpdateAt > 0L) ((now - latestLiquidityUpdateAt) / 1000L).toString() + " сек." else "нет"
+                val marketAge = if (latestLiquidityMarketDataAt > 0L) ((now - latestLiquidityMarketDataAt) / 1000L).toString() + " сек." else "нет"
+                val flowAge = if (latestLiquidityFlowAt > 0L) ((now - latestLiquidityFlowAt) / 1000L).toString() + " сек." else "нет"
+                append("\nLiquidityMapper: стакан ").append(bookAge)
+                    .append("; рыночный поток ").append(marketAge)
+                    .append("; поток BUY/SELL ").append(flowAge)
+                    .append("; bid/ask зон ").append(latestBidBands.size).append("/").append(latestAskBands.size)
+                append("\nКонтекст LiquidityMapper (не создаёт цену уровня): OI бирж ")
+                    .append(latestLiquidityOiByVenue.size)
+                    .append("; ликвидации LONG/SHORT USD ")
+                    .append(formatPrice(latestLiquidityLiquidationLongUsd)).append("/")
+                    .append(formatPrice(latestLiquidityLiquidationShortUsd))
+                    .append("; поглощение BUY/SELL USD ")
+                    .append(formatPrice(latestLiquidityAbsorptionBuyUsd)).append("/")
+                    .append(formatPrice(latestLiquidityAbsorptionSellUsd))
+                    .append("; prints BUY/SELL USD ")
+                    .append(formatPrice(latestLiquidityPrintBuyUsd)).append("/")
+                    .append(formatPrice(latestLiquidityPrintSellUsd))
                 append("\nВыбранные зоны: ")
                 append(chosen.joinToString("; ") { (name, cluster) ->
                     name + " " + formatPrice(cluster.price) + " (сигналов " + cluster.items.size +
@@ -2887,9 +2903,6 @@ class MainActivity : Activity() {
         builder.append("История свечей: Binance + ").append(crossExchangeStatus).append("\n")
         builder.append("Методы подтверждения: Full Swing (свинги 2+2), Classic Pivot Points (по предыдущим закрытым дневным/недельным свечам).\n\n")
 
-        // Сопоставление с контрольным примером помогает видеть качество модели,
-        // но не влияет на выбор цены, вес кандидатов или итоговые уровни.
-        builder.append("КОНТРОЛЬНЫЕ ЗОНЫ АНАЛИТИЧЕСКОЙ МОДЕЛИ (ориентир, не фиксированная цель):\n")
         names.forEach { name ->
             val reference = analystControlZones[name] ?: return@forEach
             val actual = when (name) {
@@ -2962,386 +2975,6 @@ class MainActivity : Activity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Color.rgb(0, 190, 160))
         }
         dialog.show()
-    }
-
-    private data class HybridLevelInfo(
-        val price: Double,
-        val zoneLow: Double,
-        val zoneHigh: Double,
-        val source: String,
-        val touches: Int,
-        val liquidityUsd: Double,
-        val score: Double,
-        val strengthPercent: Int
-    )
-
-    private data class HybridLevelCandidate(
-        var price: Double,
-        var zoneLow: Double,
-        var zoneHigh: Double,
-        var score: Double,
-        var totalUsd: Double = 0.0,
-        var touches: Int = 0,
-        var hasTechnical: Boolean = false,
-        var hasLiquidity: Boolean = false,
-        val timeframes: MutableSet<String> = mutableSetOf()
-    )
-
-    /**
-     * Выделяет swing-зоны по локальным экстремумам 15m свечей.
-     * Уровни, рядом с которыми находится крупный кластер стакана,
-     * получают дополнительный вес. Если источники не совпали,
-     * технические и ликвидностные уровни всё равно остаются кандидатами.
-     */
-    /**
-     * Комбинированный расчёт: положение каждого уровня определяется свечными
-     * разворотами на 5m, 15m, 1h, 4h и 1d. Стаканы только подтверждают уже
-     * найденную графиком зону и повышают её рейтинг; стакан сам уровень не создаёт.
-     */
-    /**
-     * Строит уровни по полной рыночной структуре:
-     * минутные/внутридневные, часовые, дневные, недельные и месячные экстремумы.
-     * Объём свечи, повторные тесты, сила реакции и согласование таймфреймов
-     * участвуют в рейтинге. Стакан подтверждает зоны, но не заменяет историю.
-     */
-    private fun buildHybridLevels(
-        bands: List<LiquidityBand>,
-        isSupport: Boolean,
-        current: Double
-    ): List<HybridLevelInfo?> {
-        val candidates = mutableListOf<HybridLevelCandidate>()
-        val frameWeights = mapOf(
-            "1m" to 0.25,
-            "5m" to 0.45,
-            "15m" to 0.75,
-            "1h" to 1.10,
-            "4h" to 1.55,
-            "1d" to 1.95,
-            "1w" to 2.25,
-            "1M" to 2.45
-        )
-        val histories = timeframeCandles.toMap()
-        if (histories.isEmpty()) return emptyList()
-
-        // Соседние экстремумы объединяются в одну рыночную зону,
-        // даже если их узкие свечные диапазоны не пересекаются.
-        fun addCandidate(
-            price: Double,
-            score: Double,
-            touches: Int = 0,
-            timeframe: String? = null,
-            liquidityUsd: Double = 0.0,
-            technical: Boolean = false,
-            liquidity: Boolean = false,
-            zoneLow: Double = price,
-            zoneHigh: Double = price
-        ) {
-            if (!price.isFinite() || price <= 0.0 || !score.isFinite() || score <= 0.0) return
-            if (isSupport && price >= current) return
-            if (!isSupport && price <= current) return
-
-            val candidateLow = min(zoneLow, price)
-            val candidateHigh = max(zoneHigh, price)
-            val mergeDistance = price * 0.0025
-            val existing = candidates
-                .filter { candidate ->
-                    candidateLow <= candidate.zoneHigh + mergeDistance &&
-                        candidateHigh >= candidate.zoneLow - mergeDistance &&
-                        abs(candidate.price - price) / price <= 0.0035
-                }
-                .minByOrNull { abs(it.price - price) / price }
-
-            if (existing != null) {
-                val oldWeight = existing.score.coerceAtLeast(0.1)
-                val newWeight = score.coerceAtLeast(0.1)
-                existing.price =
-                    (existing.price * oldWeight + price * newWeight) /
-                    (oldWeight + newWeight)
-                existing.zoneLow = min(existing.zoneLow, candidateLow)
-                existing.zoneHigh = max(existing.zoneHigh, candidateHigh)
-                existing.score += score
-                existing.touches += touches
-                existing.totalUsd += liquidityUsd
-                existing.hasTechnical = existing.hasTechnical || technical
-                existing.hasLiquidity = existing.hasLiquidity || liquidity
-                if (timeframe != null) existing.timeframes.add(timeframe)
-            } else {
-                candidates.add(
-                    HybridLevelCandidate(
-                        price = price,
-                        zoneLow = candidateLow,
-                        zoneHigh = candidateHigh,
-                        score = score,
-                        totalUsd = liquidityUsd,
-                        touches = touches,
-                        hasTechnical = technical,
-                        hasLiquidity = liquidity,
-                        timeframes = mutableSetOf<String>().apply {
-                            if (timeframe != null) add(timeframe)
-                        }
-                    )
-                )
-            }
-        }
-
-        // Свечные развороты учитываются на всех масштабах.
-        for (timeframe in listOf("1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M")) {
-            val history = histories[timeframe] ?: continue
-            if (history.size < 7) continue
-
-            val weight = frameWeights[timeframe] ?: 1.0
-            val lastIndex = history.lastIndex
-
-            for (i in 2 until lastIndex - 2) {
-                val candle = history[i]
-                val pivotFound = if (isSupport) {
-                    candle.low <= history[i - 1].low &&
-                        candle.low <= history[i - 2].low &&
-                        candle.low < history[i + 1].low &&
-                        candle.low < history[i + 2].low
-                } else {
-                    candle.high >= history[i - 1].high &&
-                        candle.high >= history[i - 2].high &&
-                        candle.high > history[i + 1].high &&
-                        candle.high > history[i + 2].high
-                }
-                if (!pivotFound) continue
-
-                val pivot = if (isSupport) candle.low else candle.high
-                if (isSupport && pivot >= current) continue
-                if (!isSupport && pivot <= current) continue
-
-                val volatilityWindow = history.subList(
-                    max(0, i - 10),
-                    minOf(history.size, i + 11)
-                )
-                val averageRangePct = volatilityWindow
-                    .map { bar ->
-                        (bar.high - bar.low) / bar.close.coerceAtLeast(0.00000001)
-                    }
-                    .average()
-                    .takeIf { it.isFinite() && it > 0.0 } ?: 0.002
-                val touchTolerance = (averageRangePct * 0.35).coerceIn(0.001, 0.012)
-
-                val touches = history.count { bar ->
-                    val test = if (isSupport) bar.low else bar.high
-                    abs(test - pivot) / pivot <= touchTolerance
-                }
-
-                val volumeWindow = history.subList(
-                    max(0, i - 20),
-                    minOf(history.size, i + 21)
-                )
-                val averageVolume = volumeWindow
-                    .map { it.volume }
-                    .filter { it.isFinite() && it > 0.0 }
-                    .average()
-                    .takeIf { it.isFinite() && it > 0.0 } ?: candle.volume.coerceAtLeast(1.0)
-                val volumeRatio = (candle.volume.coerceAtLeast(0.0) / averageVolume)
-                    .coerceIn(0.0, 8.0)
-
-                val reactionBars = history.subList(
-                    i + 1,
-                    minOf(i + 6, history.size)
-                )
-                val reaction = if (reactionBars.isEmpty()) {
-                    0.0
-                } else if (isSupport) {
-                    ((reactionBars.maxOfOrNull { it.high } ?: pivot) - pivot) / pivot
-                } else {
-                    (pivot - (reactionBars.minOfOrNull { it.low } ?: pivot)) / pivot
-                }.coerceAtLeast(0.0)
-
-                val recency = i.toDouble() / lastIndex.toDouble().coerceAtLeast(1.0)
-                val touchScore = kotlin.math.ln(1.0 + touches.toDouble()) * 0.85
-                val volumeScore = kotlin.math.ln(1.0 + volumeRatio) * 0.65
-                val reactionScore = (reaction * 100.0).coerceAtMost(5.0) * 0.40
-                val score = weight * (
-                    1.0 + touchScore + volumeScore + reactionScore + recency * 0.45
-                )
-
-                val halfWidth = pivot * (touchTolerance * 0.45)
-                addCandidate(
-                    price = pivot,
-                    score = score,
-                    touches = touches,
-                    timeframe = timeframe,
-                    technical = true,
-                    zoneLow = pivot - halfWidth,
-                    zoneHigh = pivot + halfWidth
-                )
-            }
-        }
-
-        // Кластеры стаканов добавляют вес уже существующим ценовым зонам.
-        val sortedBands = bands.sortedBy { it.low }
-        val bookClusters = mutableListOf<LiquidityCluster>()
-        for (band in sortedBands) {
-            val last = bookClusters.lastOrNull()
-            val joins = last != null && band.low <= last.high * (1.0 + 0.0007)
-            if (joins && last != null) {
-                val edge = if (isSupport) band.high else band.low
-                val newTotal = last.totalUsd + band.usd
-                last.venues.add(band.venue)
-                last.oldestTimestamp = min(last.oldestTimestamp, band.timestamp.takeIf { it > 0L } ?: Long.MAX_VALUE)
-                last.weightedEdge =
-                    (last.weightedEdge * last.totalUsd + edge * band.usd) / newTotal
-                last.totalUsd = newTotal
-                last.low = min(last.low, band.low)
-                last.high = max(last.high, band.high)
-            } else {
-                bookClusters.add(
-                    LiquidityCluster(
-                        low = band.low,
-                        high = band.high,
-                        weightedEdge = if (isSupport) band.high else band.low,
-                        totalUsd = band.usd,
-                        venues = mutableSetOf(band.venue),
-                        oldestTimestamp = band.timestamp.takeIf { it > 0L } ?: Long.MAX_VALUE
-                    )
-                )
-            }
-        }
-
-        val maxUsd = bookClusters.maxOfOrNull { it.totalUsd } ?: 0.0
-        if (maxUsd > 0.0) {
-            for (cluster in bookClusters) {
-                val bookPrice = cluster.weightedEdge.coerceIn(cluster.low, cluster.high)
-                val relativeStrength = cluster.totalUsd / maxUsd
-                if (relativeStrength < 0.18) continue
-                val exchangeBonus = (cluster.venues.size - 1).coerceAtLeast(0) * 1.5
-                val persistenceMs = bands.asSequence()
-                    .filter { it.low <= cluster.high && it.high >= cluster.low }
-                    .maxOfOrNull { it.ageMs } ?: 0L
-                val persistenceBonus = (persistenceMs / 30_000.0).coerceIn(0.0, 4.0)
-                val bookScore = 3.0 +
-                    kotlin.math.ln(1.0 + relativeStrength * 20.0) * 2.5 +
-                    exchangeBonus + persistenceBonus
-                addCandidate(
-                    price = bookPrice,
-                    score = bookScore,
-                    liquidityUsd = cluster.totalUsd,
-                    liquidity = true,
-                    zoneLow = cluster.low,
-                    zoneHigh = cluster.high
-                )
-            }
-        }
-
-        if (candidates.isEmpty()) return emptyList()
-
-        candidates.forEach { candidate ->
-            candidate.score += kotlin.math.ln(1.0 + candidate.touches.toDouble()) * 0.35
-            candidate.score += (candidate.timeframes.size - 1).coerceAtLeast(0) * 1.8
-        }
-
-        // Три уровня выбираются из разных масштабов рыночной структуры.
-        // Все таймфреймы по-прежнему собираются и участвуют в построении кандидатов,
-        // но каждый горизонт назначается своему классу структуры:
-        // ближайший — 1m–1h, средний — 4h/1d, глубокий — 1w/1M.
-        // Процентные расстояния между уровнями не задаются: отбор идёт
-        // по реальным ценовым кластерам и подтверждениям соответствующего масштаба.
-        val nearFrames = setOf("1m", "5m", "15m", "1h")
-        val mediumFrames = setOf("4h", "1d")
-        val deepFrames = setOf("1w", "1M")
-
-        fun isOnCorrectSide(candidate: HybridLevelCandidate): Boolean =
-            if (isSupport) candidate.price < current else candidate.price > current
-
-        fun isFarther(candidate: HybridLevelCandidate, previous: HybridLevelCandidate?): Boolean {
-            if (previous == null) return true
-            return if (isSupport) candidate.price < previous.price
-            else candidate.price > previous.price
-        }
-
-        // Для локального уровня достаточно повторных тестов либо согласия
-        // таймфреймов. Для среднего и глубокого горизонта дополнительно
-        // требуется, чтобы сам кандидат был сформирован соответствующими ТФ.
-        fun isConfirmed(candidate: HybridLevelCandidate): Boolean =
-            candidate.touches >= 2 || candidate.timeframes.size >= 2
-
-        fun pickNearestConfirmed(
-            frames: Set<String>,
-            previous: HybridLevelCandidate?,
-            minScore: Double
-        ): HybridLevelCandidate? {
-            return candidates.asSequence()
-                .filter { candidate ->
-                    isOnCorrectSide(candidate) &&
-                        candidate.timeframes.any { it in frames } &&
-                        isConfirmed(candidate) &&
-                        candidate.score >= minScore &&
-                        isFarther(candidate, previous)
-                }
-                .sortedBy { candidate ->
-                    if (isSupport) -candidate.price else candidate.price
-                }
-                .firstOrNull()
-        }
-
-        // S1/R1: ближайший подтверждённый внутридневной кластер.
-        val nearLevel = pickNearestConfirmed(
-            frames = nearFrames,
-            previous = null,
-            minScore = 2.8
-        )
-
-        // S2/R2: следующая зона, сформированная 4h/дневной структурой.
-        // Она не может быть просто вторым соседним экстремумом младшего ТФ.
-        val mediumLevel = pickNearestConfirmed(
-            frames = mediumFrames,
-            previous = nearLevel,
-            minScore = 3.2
-        )
-
-        // S3/R3: самостоятельная недельная/месячная историческая зона.
-        // Если подтверждённой глубокой зоны нет, оставляем уровень пустым,
-        // а не подменяем его ещё одним близким локальным экстремумом.
-        val deepPrevious = mediumLevel ?: nearLevel
-        val deepLevel = pickNearestConfirmed(
-            frames = deepFrames,
-            previous = deepPrevious,
-            minScore = 3.5
-        )
-
-        return listOf(nearLevel, mediumLevel, deepLevel).map { candidate ->
-            candidate?.let {
-                val timeframeBonus = it.timeframes.size * 3.0
-                val strength = (
-                    100.0 * (1.0 - Math.exp(-it.score / 38.0)) +
-                        timeframeBonus
-                    ).toInt().coerceIn(1, 99)
-
-                val minimumZoneHalfWidth = it.price * 0.0004
-                var zoneLow = min(it.zoneLow, it.price)
-                var zoneHigh = max(it.zoneHigh, it.price)
-                if (zoneHigh - zoneLow < minimumZoneHalfWidth * 2.0) {
-                    zoneLow = it.price - minimumZoneHalfWidth
-                    zoneHigh = it.price + minimumZoneHalfWidth
-                }
-                if (isSupport) {
-                    zoneHigh = min(zoneHigh, current * 0.9995)
-                    zoneLow = min(zoneLow, zoneHigh)
-                } else {
-                    zoneLow = max(zoneLow, current * 1.0005)
-                    zoneHigh = max(zoneHigh, zoneLow)
-                }
-                HybridLevelInfo(
-                    price = it.price,
-                    zoneLow = zoneLow,
-                    zoneHigh = zoneHigh,
-                    source = when {
-                        it.hasTechnical && it.hasLiquidity -> "ГРАФИК + СТАКАН"
-                        it.hasLiquidity -> "СТАКАНЫ"
-                        else -> "ТОЛЬКО ГРАФИК"
-                    },
-                    touches = it.touches,
-                    liquidityUsd = it.totalUsd,
-                    score = it.score,
-                    strengthPercent = strength
-                )
-            }
-        }
     }
 
     private fun calculateOrderBookBreakPressure(
