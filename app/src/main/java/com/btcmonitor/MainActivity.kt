@@ -515,7 +515,9 @@ class MainActivity : Activity() {
             setOnClickListener { showLevelSourcesDialog() }
         }
         sourceInfoRow.addView(sourceInfoButton, LinearLayout.LayoutParams(dp(34), dp(34)))
-        levelsPanel.addView(sourceInfoRow, LinearLayout.LayoutParams(-1, dp(34)))
+        // Сжатые строки освобождают место; весь выигрыш добавлен над R1.
+        // Нижняя граница панели остаётся прежней, поэтому S3 не сдвигается.
+        levelsPanel.addView(sourceInfoRow, LinearLayout.LayoutParams(-1, dp(58)))
 
         fun makeLevelRow(
             name: String,
@@ -543,7 +545,7 @@ class MainActivity : Activity() {
             }
             // Компактная колонка цен освобождает максимум места для полос прогноза.
             // Две цены выводятся вертикально, поэтому ширина 72dp остаётся достаточной.
-            row.addView(label, LinearLayout.LayoutParams(dp(72), dp(44)))
+            row.addView(label, LinearLayout.LayoutParams(dp(72), dp(40)))
 
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -605,7 +607,7 @@ class MainActivity : Activity() {
 
             row.addView(
                 columns,
-                LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                LinearLayout.LayoutParams(0, dp(40), 1f).apply {
                     marginStart = dp(0)
                 }
             )
@@ -624,7 +626,7 @@ class MainActivity : Activity() {
         val s3Item = makeLevelRow("S3", red, red, green); s3View = s3Item.second
 
         listOf(r1Item, r2Item, r3Item, s1Item, s2Item, s3Item).forEach { item ->
-            levelsPanel.addView(item.first, LinearLayout.LayoutParams(-1, dp(44)))
+            levelsPanel.addView(item.first, LinearLayout.LayoutParams(-1, dp(40)))
         }
         root.addView(
             header,
