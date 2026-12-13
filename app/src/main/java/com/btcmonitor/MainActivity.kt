@@ -2485,14 +2485,16 @@ class MainActivity : Activity() {
                     result.add(labels[idx] to best)
                 }
             }
-            // Не заполняем отсутствующий S3 произвольным далёким экстремумом.
-            // Для остальных уровней сохраняем прежнее резервное заполнение.
-            ordered.filter { it !in used }.forEach {
-                val canFill = result.size < 3 && !(support && result.size >= 2)
-                if (canFill) {
-                    val label = labels[result.size]
-                    used.add(it)
-                    result.add(label to it)
+            // Для поддержек не подставляем запасные экстремумы:
+            // отсутствующий уровень остаётся пустым, особенно глубокий S3.
+            // Для сопротивлений сохраняем прежнее резервное заполнение.
+            if (!support) {
+                ordered.filter { it !in used }.forEach {
+                    if (result.size < 3) {
+                        val label = labels[result.size]
+                        used.add(it)
+                        result.add(label to it)
+                    }
                 }
             }
             return result.sortedBy { labels.indexOf(it.first) }
