@@ -1566,7 +1566,7 @@ class MainActivity : Activity() {
                                     generation == timeframeRequestGeneration &&
                                     loaded.size >= 7
                                 ) {
-                                    timeframeCandles[interval] = loaded.toList()
+                                    timeframeCandles[interval] = loaded.distinctBy { candle -> candle.time }.sortedBy { candle -> candle.time }.takeLast(if (interval == "1d") 1825 else loaded.size)
                                     if (interval == "15m") {
                                         levelCandles.addAll(loaded)
                                     }
