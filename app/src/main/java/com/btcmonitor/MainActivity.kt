@@ -2389,7 +2389,7 @@ class MainActivity : Activity() {
         if (history.size <= barsAhead + 20) return null
 
         val averageVolume = history.map { it.volume }.filter { it > 0.0 }.average()
-        if (!averageVolume.isFinite() || averageVolume <= 0.0) return null
+            .takeIf { it.isFinite() && it > 0.0 } ?: 1.0
 
         val effectiveLow = zoneLow?.takeIf { it > 0.0 } ?: level
         val effectiveHigh = zoneHigh?.takeIf { it >= effectiveLow } ?: level
@@ -2438,7 +2438,11 @@ class MainActivity : Activity() {
             }
             if (outcome == null) continue
 
-            val volumeWeight = (touch.volume / averageVolume).coerceIn(0.5, 2.5)
+            val volumeWeight = if (touch.volume > 0.0 && averageVolume > 0.0) {
+                (touch.volume / averageVolume).coerceIn(0.5, 2.5)
+            } else {
+                1.0
+            }
             val recencyWeight = (0.5 + 0.5 * i.toDouble() / history.lastIndex)
                 .coerceIn(0.5, 1.0)
             val sampleWeight = volumeWeight * recencyWeight
@@ -2448,10 +2452,15 @@ class MainActivity : Activity() {
             samples++
         }
 
-        // Для каждого ТФ требуется собственная достаточная история касаний.
-        if (samples < 5 || totalWeight <= 0.0) return null
-
-        val observedBreakRate = weightedBreaks / totalWeight * 100.0
+        // Если касаний мало или их ещё не было, не скрываем прогноз прочерком:
+        // используем нейтральную статистическую базу, силу уровня и текущие сигналы.
+        // По мере накопления касаний историческая статистика постепенно получает
+        // больший вес. При отсутствии касаний confidence = 0, а не ложная статистика.
+        val observedBreakRate = if (samples > 0 && totalWeight > 0.0) {
+            weightedBreaks / totalWeight * 100.0
+        } else {
+            50.0
+        }
         val strengthPrior = 50.0 - ((levelStrength ?: 50) - 50) * 0.20
         val confidence = samples.toDouble() / (samples + 8.0)
         var probability = strengthPrior * (1.0 - confidence) +
