@@ -3338,7 +3338,7 @@ class MainActivity : Activity() {
         // увеличиваем лишь расстояние от предыдущего уровня.
         val deepPrevious = mediumLevel ?: nearLevel
         val deepLevel = pickNearestConfirmed(
-            frames = deepAnalystFrames,
+            frames = deepFrames,
             previous = deepPrevious,
             minGapPct = 0.045,
             minScore = 3.5
