@@ -2042,18 +2042,20 @@ class MainActivity : Activity() {
     ): List<HybridLevelInfo?> {
         val candidates = mutableListOf<HybridLevelCandidate>()
         val frameWeights = mapOf(
-            "1m" to 0.35,
-            "5m" to 0.60,
-            "15m" to 0.90,
-            "1h" to 1.20,
-            "4h" to 1.65,
-            "1d" to 2.15,
-            "1w" to 2.70,
-            "1M" to 3.10
+            "1m" to 0.25,
+            "5m" to 0.45,
+            "15m" to 0.75,
+            "1h" to 1.10,
+            "4h" to 1.55,
+            "1d" to 1.95,
+            "1w" to 2.25,
+            "1M" to 2.45
         )
         val histories = timeframeCandles.toMap()
         if (!histories.keys.containsAll(requiredLevelTimeframes)) return emptyList()
 
+        // Соседние экстремумы объединяются в одну рыночную зону,
+        // даже если их узкие свечные диапазоны не пересекаются.
         fun addCandidate(
             price: Double,
             score: Double,
@@ -2071,8 +2073,13 @@ class MainActivity : Activity() {
 
             val candidateLow = min(zoneLow, price)
             val candidateHigh = max(zoneHigh, price)
+            val mergeDistance = price * 0.0025
             val existing = candidates
-                .filter { candidateLow <= it.zoneHigh && candidateHigh >= it.zoneLow }
+                .filter { candidate ->
+                    candidateLow <= candidate.zoneHigh + mergeDistance &&
+                        candidateHigh >= candidate.zoneLow - mergeDistance &&
+                        abs(candidate.price - price) / price <= 0.0035
+                }
                 .minByOrNull { abs(it.price - price) / price }
 
             if (existing != null) {
@@ -2108,7 +2115,7 @@ class MainActivity : Activity() {
             }
         }
 
-        // 1. Технические зоны на всех масштабах, включая месячную историю.
+        // Свечные развороты учитываются на всех масштабах.
         for (timeframe in listOf("1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M")) {
             val history = histories[timeframe] ?: continue
             if (history.size < 7) continue
@@ -2135,8 +2142,6 @@ class MainActivity : Activity() {
                 if (isSupport && pivot >= current) continue
                 if (!isSupport && pivot <= current) continue
 
-                // Допуск касания зависит от фактической волатильности данного ТФ,
-                // а не от единого фиксированного процента для всех рынков.
                 val volatilityWindow = history.subList(
                     max(0, i - 10),
                     minOf(history.size, i + 11)
@@ -2180,10 +2185,10 @@ class MainActivity : Activity() {
 
                 val recency = i.toDouble() / lastIndex.toDouble().coerceAtLeast(1.0)
                 val touchScore = kotlin.math.ln(1.0 + touches.toDouble()) * 0.85
-                val volumeScore = kotlin.math.ln(1.0 + volumeRatio) * 0.75
-                val reactionScore = (reaction * 100.0).coerceAtMost(5.0) * 0.45
+                val volumeScore = kotlin.math.ln(1.0 + volumeRatio) * 0.65
+                val reactionScore = (reaction * 100.0).coerceAtMost(5.0) * 0.40
                 val score = weight * (
-                    1.0 + touchScore + volumeScore + reactionScore + recency * 0.55
+                    1.0 + touchScore + volumeScore + reactionScore + recency * 0.45
                 )
 
                 val halfWidth = pivot * (touchTolerance * 0.45)
@@ -2199,7 +2204,7 @@ class MainActivity : Activity() {
             }
         }
 
-        // 2. Объединяем реальные BUY/SELL-кластеры стаканов по биржам.
+        // Кластеры стаканов добавляют вес уже существующим ценовым зонам.
         val sortedBands = bands.sortedBy { it.low }
         val bookClusters = mutableListOf<LiquidityCluster>()
         for (band in sortedBands) {
@@ -2246,39 +2251,58 @@ class MainActivity : Activity() {
 
         if (candidates.isEmpty()) return emptyList()
 
-        // Бонус за совпадение нескольких независимых таймфреймов и повторные тесты.
         candidates.forEach { candidate ->
             candidate.score += kotlin.math.ln(1.0 + candidate.touches.toDouble()) * 0.35
             candidate.score += (candidate.timeframes.size - 1).coerceAtLeast(0) * 1.8
         }
 
-        // Выбираем три разные зоны в правильном ценовом порядке.
-        // Оценка учитывает силу зоны и удалённость, но не двигает её цену
-        // и не создаёт искусственные уровни на заданном расстоянии.
+        // Уровни выбираются последовательно от текущей цены наружу.
+        // Ближний слой строится на младших ТФ, средний — на 4h/1d,
+        // глубокий — на 1d/1w/1M. Это не позволяет сильному дальнему
+        // экстремуму перепрыгнуть через реальную промежуточную зону.
+        val nearFrames = setOf("1m", "5m", "15m", "1h")
+        val mediumFrames = setOf("1h", "4h", "1d")
+        val deepFrames = setOf("1d", "1w", "1M")
         val selected = mutableListOf<HybridLevelCandidate>()
-        fun chooseNextLevel(distanceScale: Double, minimumScore: Double): HybridLevelCandidate? {
-            val previous = selected.lastOrNull()?.price
-            val pool = candidates.filter { candidate ->
-                candidate !in selected &&
-                    candidate.score >= minimumScore &&
-                    if (isSupport) {
-                        candidate.price < current &&
-                            (previous == null || candidate.price < previous)
-                    } else {
-                        candidate.price > current &&
-                            (previous == null || candidate.price > previous)
-                    }
+
+        fun isBeyondPrevious(candidate: HybridLevelCandidate, previous: HybridLevelCandidate?): Boolean {
+            if (previous == null) return true
+            val separation = current * 0.0025
+            return if (isSupport) {
+                candidate.price < previous.price - separation
+            } else {
+                candidate.price > previous.price + separation
             }
-            return pool.maxByOrNull { candidate ->
-                val distance = abs(current - candidate.price) / current
-                val confluenceBonus = 1.0 + (candidate.timeframes.size - 1).coerceAtLeast(0) * 0.08
-                candidate.score * kotlin.math.exp(-distance / distanceScale) * confluenceBonus
-            }?.also { selected.add(it) }
         }
 
-        val nearLevel = chooseNextLevel(0.035, 1.8)
-        val mediumLevel = chooseNextLevel(0.16, 2.5)
-        val deepLevel = chooseNextLevel(0.45, 3.0)
+        fun pickLayer(
+            preferredFrames: Set<String>,
+            previous: HybridLevelCandidate?,
+            minimumScore: Double
+        ): HybridLevelCandidate? {
+            val ordered = candidates
+                .filter { candidate ->
+                    candidate !in selected &&
+                        candidate.score >= minimumScore &&
+                        isBeyondPrevious(candidate, previous) &&
+                        if (isSupport) candidate.price < current else candidate.price > current
+                }
+                .sortedBy { candidate ->
+                    if (isSupport) -candidate.price else candidate.price
+                }
+
+            val preferred = ordered.firstOrNull { candidate ->
+                candidate.timeframes.any { it in preferredFrames }
+            }
+            val chosen = preferred ?: ordered.firstOrNull()
+            if (chosen != null) selected.add(chosen)
+            return chosen
+        }
+
+        val nearLevel = pickLayer(nearFrames, null, 1.8)
+        val mediumLevel = pickLayer(mediumFrames, nearLevel, 2.0)
+        val deepPrevious = mediumLevel ?: nearLevel
+        val deepLevel = pickLayer(deepFrames, deepPrevious, 2.2)
 
         return listOf(nearLevel, mediumLevel, deepLevel).map { candidate ->
             candidate?.let {
