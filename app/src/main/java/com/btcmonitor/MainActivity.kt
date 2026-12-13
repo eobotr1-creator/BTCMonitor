@@ -2904,33 +2904,6 @@ class MainActivity : Activity() {
         builder.append("Методы подтверждения: Full Swing (свинги 2+2), Classic Pivot Points (по предыдущим закрытым дневным/недельным свечам).\n\n")
 
         names.forEach { name ->
-            val reference = analystControlZones[name] ?: return@forEach
-            val actual = when (name) {
-                "R1" -> levels.r1
-                "R2" -> levels.r2
-                "R3" -> levels.r3
-                "S1" -> levels.s1
-                "S2" -> levels.s2
-                else -> levels.s3
-            }
-            builder.append(name).append(" зона ")
-                .append(formatPrice(reference.start)).append("–")
-                .append(formatPrice(reference.endInclusive))
-                .append(" | расчёт ").append(formatPrice(actual))
-            if (actual == null) {
-                builder.append(" | нет подтверждённой зоны старшего ТФ")
-            } else if (actual in reference) {
-                builder.append(" | ВНУТРИ КОНТРОЛЬНОЙ ЗОНЫ")
-            } else {
-                val edge = if (actual < reference.start) reference.start else reference.endInclusive
-                val deviation = (actual - edge) / edge * 100.0
-                builder.append(" | отклонение от границы ")
-                    .append(String.format(Locale.US, "%+.2f%%", deviation))
-            }
-            builder.append("\n")
-        }
-
-        names.forEach { name ->
             val value = when (name) {
                 "R1" -> levels.r1
                 "R2" -> levels.r2
