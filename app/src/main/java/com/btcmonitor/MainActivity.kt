@@ -187,13 +187,11 @@ class MainActivity : Activity() {
         zoneHigh: Double? = null
     ) {
         val label = name
-        val hasRange = zoneLow != null && zoneHigh != null &&
-            zoneLow > 0.0 && zoneHigh >= zoneLow
-        // Диапазон показываем двумя отдельными строками: верхняя цена, затем тире и нижняя.
-        // Это исключает перенос цифр внутри одной строки и наложение соседних строк.
-        val price = if (hasRange)
-            "${formatPrice(zoneLow)}\n–${formatPrice(zoneHigh)}"
-        else formatPrice(value)
+        // Для каждого уровня показываем одну опорную цену, найденную алгоритмом
+        // по реальному свечному экстремуму или подтверждённому кластеру ликвидности.
+        // Границы зоны zoneLow/zoneHigh не выводим, чтобы не создавать видимость
+        // двух разных уровней и не путать диапазон с ценой самого уровня.
+        val price = formatPrice(value)
         val fullText = "$label\n$price"
         val styled = SpannableString(fullText)
         val priceStart = label.length + 1
