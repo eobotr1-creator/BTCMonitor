@@ -2926,7 +2926,7 @@ class MainActivity : Activity() {
 
         // Сопоставление с контрольным примером помогает видеть качество модели,
         // но не влияет на выбор цены, вес кандидатов или итоговые уровни.
-        builder.append("КОНТРОЛЬНЫЕ ЗОНЫ АНАЛИТИЧЕСКОЙ МОДЕЛИ (ориентир, не фиксированная цель):\\n")
+        builder.append("КОНТРОЛЬНЫЕ ЗОНЫ АНАЛИТИЧЕСКОЙ МОДЕЛИ (ориентир, не фиксированная цель):\n")
         names.forEach { name ->
             val reference = analystControlZones[name] ?: return@forEach
             val actual = when (name) {
@@ -2951,7 +2951,7 @@ class MainActivity : Activity() {
                 builder.append(" | отклонение от границы ")
                     .append(String.format(Locale.US, "%+.2f%%", deviation))
             }
-            builder.append("\\n")
+            builder.append("\n")
         }
 
         names.forEach { name ->
@@ -3277,9 +3277,10 @@ class MainActivity : Activity() {
         // стать глубоким недельным/месячным уровнем.
         // Итоговые уровни отражают дневную/недельную структуру аналитиков.
         // Младшие ТФ остаются подтверждающими данными, но не назначают уровни.
-        val nearAnalystFrames = setOf("4h", "1d")
-        val mediumAnalystFrames = setOf("1d", "1w")
-        val deepAnalystFrames = setOf("1w", "1M")
+        // Сохраняем исходный охват источников и таймфреймов:
+        // все кандидаты 1m–1M участвуют в выборе; старший ТФ лишь повышает вес.
+        val allAvailableFrames = setOf("1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M")
+        val deepFrames = setOf("1w", "1M")
 
         fun isOnCorrectSide(candidate: HybridLevelCandidate): Boolean =
             if (isSupport) candidate.price < current else candidate.price > current
@@ -3316,24 +3317,25 @@ class MainActivity : Activity() {
                 .firstOrNull()
         }
 
-        // S1/R1 — ближайшая подтверждённая дневная зона 4h/1d.
+        // S1/R1 — ближайший подтверждённый уровень из всей исходной структуры.
         val nearLevel = pickNearestConfirmed(
-            frames = nearAnalystFrames,
+            frames = allAvailableFrames,
             previous = null,
             minGapPct = 0.0,
             minScore = 2.8
         )
 
-        // S2/R2 — следующая зона дневной/недельной структуры.
+        // S2/R2 — следующий самостоятельный кластер. Увеличиваем только
+        // минимальный интервал между уровнями, не меняя источники и веса.
         val mediumLevel = pickNearestConfirmed(
-            frames = mediumAnalystFrames,
+            frames = allAvailableFrames,
             previous = nearLevel,
             minGapPct = 0.025,
             minScore = 3.2
         )
 
-        // S3/R3 — только недельные/месячные исторические зоны.
-        // При недостатке старших данных уровень не подменяется внутридневным.
+        // S3/R3 сохраняет прежнее требование недельного/месячного подтверждения;
+        // увеличиваем лишь расстояние от предыдущего уровня.
         val deepPrevious = mediumLevel ?: nearLevel
         val deepLevel = pickNearestConfirmed(
             frames = deepAnalystFrames,
