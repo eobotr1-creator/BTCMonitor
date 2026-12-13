@@ -2120,16 +2120,13 @@ class MainActivity : Activity() {
             latestAskBands = asks.toList()
             latestLiquidityUpdateAt = System.currentTimeMillis()
 
-            if (!timeframeCandles.keys.containsAll(requiredLevelTimeframes)) {
-                liquidityFeedDiagnostics =
-                    "Ожидание свечей: загружено ${timeframeCandles.keys.intersect(requiredLevelTimeframes).size}/8 таймфреймов"
-                applyExternalLevelConfirmations()
-                return
-            }
+            val loadedFrames = timeframeCandles.keys.intersect(requiredLevelTimeframes).size
+            // Не блокируем уровни из-за отсутствия одного ТФ: расчёт использует
+            // все доступные истории, а CoinLore остаётся независимой базой.
+            liquidityFeedDiagnostics =
+                "История для уровней: доступно $loadedFrames/8 таймфреймов; используются все загруженные данные"
 
             val calculationBucket = System.currentTimeMillis() / 900_000L
-            // Внешние цены CoinLore остаются базовыми. Свежие Binance-свечи
-            // и стаканы лишь добавляют подтверждения к уже опубликованным ценам.
             applyExternalLevelConfirmations()
             lastLevelCalculationBucket = calculationBucket
         } catch (_: Exception) {
@@ -2449,54 +2446,81 @@ class MainActivity : Activity() {
             val clusters = mutableListOf<Cluster>()
             sorted.forEach { item ->
                 val near = clusters.minByOrNull { kotlin.math.abs(it.price - item.price) / item.price }
-                if (near != null && kotlin.math.abs(near.price - item.price) / item.price <= 0.006) near.items.add(item)
-                else clusters.add(Cluster(mutableListOf(item)))
+                if (near != null && kotlin.math.abs(near.price - item.price) / item.price <= 0.006) {
+                    near.items.add(item)
+                } else {
+                    clusters.add(Cluster(mutableListOf(item)))
+                }
             }
-            val ordered = if (support) clusters.sortedByDescending { it.price } else clusters.sortedBy { it.price }
-            val labels = if (support) listOf("S1", "S2", "S3") else listOf("R1", "R2", "R3")
+
+            // Все таймфреймы участвуют в поиске каждого уровня.
+            // Старшие ТФ дают больший вес, но не являются запретом для S1/S2.
+            val ordered = if (support) clusters.sortedByDescending { it.price }
+                else clusters.sortedBy { it.price }
+            val labels = if (support) listOf("S1", "S2", "S3")
+                else listOf("R1", "R2", "R3")
             val used = mutableSetOf<Cluster>()
             val result = mutableListOf<Pair<String, Cluster>>()
-            // S1/S2 и R1/R2/R3 сохраняют прежние диапазоны выбора.
-            val bands = if (support) {
-                listOf(0.0 to 0.025, 0.025 to 0.12, 0.12 to s3MaxDistancePct)
-            } else {
-                listOf(0.0 to 0.025, 0.025 to 0.12, 0.12 to 10.0)
+
+            fun confirmed(cluster: Cluster): Boolean {
+                val sources = cluster.items.map { it.source }.distinct()
+                val hasCoinLore = cluster.items.any { it.source == "CoinLore" }
+                val hasMarketStructure = cluster.items.any {
+                    it.source != "CoinLore" && it.frame != "опубликованные периоды"
+                }
+                return cluster.items.size >= 2 || sources.size >= 2 ||
+                    (hasCoinLore && hasMarketStructure)
             }
-            bands.forEachIndexed { idx, band ->
-                val eligible = ordered.filter { cluster ->
-                    if (cluster in used) return@filter false
-                    val distance = kotlin.math.abs(cluster.price - price) / price
-                    if (distance < band.first || distance >= band.second) return@filter false
-                    if (support && idx == 2) {
-                        val hasWeeklyOrMonthlyStructure = cluster.items.any {
-                            it.frame == "1w" || it.frame == "1M"
+
+            fun isFarEnough(cluster: Cluster, previous: Cluster?): Boolean {
+                if (previous == null) return true
+                val gap = price * 0.006
+                return if (support) cluster.price <= previous.price - gap
+                    else cluster.price >= previous.price + gap
+            }
+
+            fun nearestEligible(previous: Cluster?, deepOnly: Boolean = false): Cluster? {
+                return ordered.asSequence()
+                    .filter { it !in used && isFarEnough(it, previous) }
+                    .filter { cluster ->
+                        val distance = kotlin.math.abs(cluster.price - price) / price
+                        if (deepOnly) {
+                            val hasLongTermStructure = cluster.items.any {
+                                it.frame == "1w" || it.frame == "1M"
+                            }
+                            hasLongTermStructure && confirmed(cluster) &&
+                                distance >= 0.12 && distance <= s3MaxDistancePct
+                        } else {
+                            // Для S1/S2 и R1/R2 доступны все масштабы.
+                            // Одиночный слабый шум не проходит; подтверждённая
+                            // зона либо достаточно весомый независимый сигнал проходит.
+                            confirmed(cluster) || cluster.score >= 1.5
                         }
-                        val hasIndependentConfirmation =
-                            cluster.items.size >= 2 ||
-                                cluster.items.map { it.source }.distinct().size >= 2
-                        hasWeeklyOrMonthlyStructure && hasIndependentConfirmation
-                    } else true
-                }
-                val best = eligible.maxByOrNull {
-                    it.score * (1.0 + it.items.map { x -> x.source }.distinct().size * 0.25)
-                }
-                if (best != null) {
-                    used.add(best)
-                    result.add(labels[idx] to best)
-                }
-            }
-            // Для поддержек не подставляем запасные экстремумы:
-            // отсутствующий уровень остаётся пустым, особенно глубокий S3.
-            // Для сопротивлений сохраняем прежнее резервное заполнение.
-            if (!support) {
-                ordered.filter { it !in used }.forEach {
-                    if (result.size < 3) {
-                        val label = labels[result.size]
-                        used.add(it)
-                        result.add(label to it)
                     }
-                }
+                    .minByOrNull { kotlin.math.abs(it.price - price) }
             }
+
+            val first = nearestEligible(null)
+            if (first != null) {
+                used.add(first)
+                result.add(labels[0] to first)
+            }
+
+            val second = nearestEligible(first)
+            if (second != null) {
+                used.add(second)
+                result.add(labels[1] to second)
+            }
+
+            // Третий уровень — следующая подтверждённая недельная/месячная
+            // зона в адаптивном диапазоне волатильности. Правило симметрично
+            // для поддержки и сопротивления; неподтверждённый экстремум не выводим.
+            val third = nearestEligible(second ?: first, deepOnly = true)
+            if (third != null) {
+                used.add(third)
+                result.add(labels[2] to third)
+            }
+
             return result.sortedBy { labels.indexOf(it.first) }
         }
 
