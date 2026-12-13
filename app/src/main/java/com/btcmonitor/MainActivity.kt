@@ -2366,70 +2366,135 @@ class MainActivity : Activity() {
     private fun applyExternalLevelConfirmations() {
         val base = externalPriceLevels
         val price = currentPrice
-        val now = System.currentTimeMillis()
         if (price <= 0.0 || (base.s1 == null && base.r1 == null)) return
-        if (now - lastExternalConfirmationAt < 10_000L) return
-        lastExternalConfirmationAt = now
+        if (System.currentTimeMillis() - lastExternalConfirmationAt < 10_000L) return
+        lastExternalConfirmationAt = System.currentTimeMillis()
 
-        val localSupports = buildHybridLevels(latestBidBands, true, price)
-        val localResistances = buildHybridLevels(latestAskBands, false, price)
-        val values = mapOf(
-            "S1" to base.s1, "S2" to base.s2, "S3" to base.s3,
-            "R1" to base.r1, "R2" to base.r2, "R3" to base.r3
-        )
-        val supportMap = mapOf(
-            "S1" to true, "S2" to true, "S3" to true,
-            "R1" to false, "R2" to false, "R3" to false
-        )
-        val evidence = base.evidence.toMutableMap()
-        levelStrengths.clear()
-
-        for ((name, level) in values) {
-            if (level == null) continue
-            val isSupport = supportMap[name] ?: false
-            val zone = when (name) {
-                "S1" -> base.s1Low to base.s1High
-                "S2" -> base.s2Low to base.s2High
-                "S3" -> base.s3Low to base.s3High
-                "R1" -> base.r1Low to base.r1High
-                "R2" -> base.r2Low to base.r2High
-                else -> base.r3Low to base.r3High
-            }
-            val tolerance = level * 0.004
-            val local = (if (isSupport) localSupports else localResistances)
-                .filterNotNull()
-                .firstOrNull { kotlin.math.abs(it.price - level) <= tolerance }
-            val bands = if (isSupport) latestBidBands else latestAskBands
-            val bookMatch = bands.any { band ->
-                band.high >= (zone.first ?: level) - tolerance &&
-                    band.low <= (zone.second ?: level) + tolerance
-            }
-            val current = evidence[name] ?: continue
-            val sources = current.sources.toMutableList()
-            if (local != null) sources.add("Binance (свечи)")
-            if (bookMatch) sources.add("LiquidityMapper (стаканы нескольких бирж)")
-            val swing = findFullSwingConfirmations(level, isSupport)
-            val pivot = findClassicPivotConfirmations(level, isSupport)
-            if (swing.matches > 0) sources.add("Full Swing (" + swing.matches + " совпадений)")
-            if (pivot.matches > 0) sources.add("Classic Pivot Points (" + pivot.matches + " совпадений)")
-            evidence[name] = current.copy(
-                sources = sources.distinct(),
-                details = current.details +
-                    (if (local != null) "; Binance: совпадение со свечной структурой" else "; Binance: совпадение не найдено") +
-                    (if (bookMatch) "; стаканы: есть кластер рядом с зоной" else "; стаканы: подтверждение не найдено") +
-                    "; Full Swing: " + if (swing.matches > 0) swing.details else "совпадений нет" +
-                    "; Classic Pivot Points: " + if (pivot.matches > 0) pivot.details else "совпадений нет" +
-                    "; Другие биржи: " + crossExchangeStatus
-            )
-            val baseStrength = when (current.strength) {
-                "Strong" -> 78
-                "Medium" -> 60
-                else -> 42
-            }
-            levelStrengths[name] = (baseStrength + (sources.size - 1) * 5).coerceAtMost(92)
+        data class Candidate(val price: Double, val support: Boolean, val source: String,
+            val frame: String, val detail: String, val score: Double)
+        data class Cluster(val items: MutableList<Candidate>) {
+            val price: Double get() = items.sumOf { it.price * it.score } / items.sumOf { it.score }.coerceAtLeast(0.001)
+            val score: Double get() = items.sumOf { it.score }
+        }
+        val candidates = mutableListOf<Candidate>()
+        fun add(value: Double?, support: Boolean, source: String, frame: String, detail: String, score: Double) {
+            if (value == null || !value.isFinite() || value <= 0.0) return
+            if ((support && value >= price) || (!support && value <= price)) return
+            candidates.add(Candidate(value, support, source, frame, detail, score.coerceAtLeast(0.1)))
         }
 
-        activePriceLevels = base.copy(evidence = evidence)
+        // CoinLore остаётся независимым источником кандидатов, но больше не определяет все шесть уровней.
+        listOf(Triple(base.s1, true, "S1"), Triple(base.s2, true, "S2"), Triple(base.s3, true, "S3"),
+            Triple(base.r1, false, "R1"), Triple(base.r2, false, "R2"), Triple(base.r3, false, "R3"))
+            .forEach { (value, support, name) ->
+                val e = base.evidence[name]
+                add(value, support, "CoinLore", "опубликованные периоды", e?.details ?: name,
+                    (when (e?.strength) { "Strong" -> 4.0; "Medium" -> 2.5; else -> 1.5 }) +
+                        (e?.touches ?: 0).coerceAtMost(10) * 0.15)
+            }
+
+        val weights = mapOf("5m" to 0.4, "15m" to 0.7, "1h" to 1.0, "4h" to 1.5,
+            "1d" to 2.0, "1w" to 2.7, "1M" to 3.2)
+        fun swings(source: String, frame: String, bars: List<Candle>) {
+            if (bars.size < 5) return
+            val w = weights[frame] ?: 1.0
+            for (i in 2 until bars.size - 2) {
+                val b = bars[i]
+                val low = b.low <= bars[i-1].low && b.low <= bars[i-2].low && b.low < bars[i+1].low && b.low < bars[i+2].low
+                val high = b.high >= bars[i-1].high && b.high >= bars[i-2].high && b.high > bars[i+1].high && b.high > bars[i+2].high
+                if (low) add(b.low, true, source, frame, "Full Swing 2+2", w)
+                if (high) add(b.high, false, source, frame, "Full Swing 2+2", w)
+            }
+        }
+        timeframeCandles.toMap().forEach { (frame, bars) -> swings("Binance", frame, bars) }
+        crossExchangeCandles.toMap().forEach { (venue, frames) ->
+            frames.toMap().forEach { (frame, bars) -> swings(venue, frame, bars) }
+        }
+
+        // Pivot Points считаются отдельно по предыдущей закрытой дневной/недельной свече каждой биржи.
+        fun pivots(source: String, frame: String, bars: List<Candle>) {
+            if (bars.size < 2) return
+            val p = bars[bars.lastIndex - 1]
+            val pp = (p.high + p.low + p.close) / 3.0
+            val range = p.high - p.low
+            val s = listOf(2.0 * pp - p.high, pp - range, p.low - 2.0 * (p.high - pp))
+            val r = listOf(2.0 * pp - p.low, pp + range, p.high + 2.0 * (pp - p.low))
+            s.forEachIndexed { i, v -> add(v, true, "$source Pivot Points", frame, "Floor S" + (i + 1), if (frame == "1w") 3.2 else 2.4) }
+            r.forEachIndexed { i, v -> add(v, false, "$source Pivot Points", frame, "Floor R" + (i + 1), if (frame == "1w") 3.2 else 2.4) }
+        }
+        timeframeCandles.toMap().forEach { (frame, bars) -> if (frame == "1d" || frame == "1w") pivots("Binance", frame, bars) }
+        crossExchangeCandles.toMap().forEach { (venue, frames) ->
+            listOf("1d", "1w").forEach { frame -> frames[frame]?.let { pivots(venue, frame, it) } }
+        }
+
+        fun select(support: Boolean): List<Pair<String, Cluster>> {
+            val sorted = candidates.filter { it.support == support }.sortedBy { it.price }
+            val clusters = mutableListOf<Cluster>()
+            sorted.forEach { item ->
+                val near = clusters.minByOrNull { kotlin.math.abs(it.price - item.price) / item.price }
+                if (near != null && kotlin.math.abs(near.price - item.price) / item.price <= 0.006) near.items.add(item)
+                else clusters.add(Cluster(mutableListOf(item)))
+            }
+            val ordered = if (support) clusters.sortedByDescending { it.price } else clusters.sortedBy { it.price }
+            val labels = if (support) listOf("S1", "S2", "S3") else listOf("R1", "R2", "R3")
+            val used = mutableSetOf<Cluster>()
+            val result = mutableListOf<Pair<String, Cluster>>()
+            // Каждая позиция имеет собственный масштаб: ближайший, средний, глубокий.
+            listOf(0.0 to 0.025, 0.025 to 0.12, 0.12 to 10.0).forEachIndexed { idx, band ->
+                val best = ordered.filter { it !in used &&
+                    kotlin.math.abs(it.price - price) / price >= band.first &&
+                    kotlin.math.abs(it.price - price) / price < band.second
+                }.maxByOrNull { it.score * (1.0 + it.items.map { x -> x.source }.distinct().size * 0.25) }
+                if (best != null) { used.add(best); result.add(labels[idx] to best) }
+            }
+            ordered.filter { it !in used }.forEach { if (result.size < 3) {
+                val label = labels[result.size]; used.add(it); result.add(label to it)
+            } }
+            return result.sortedBy { labels.indexOf(it.first) }
+        }
+
+        val chosen = select(true) + select(false)
+        val vals = mutableMapOf<String, Double>()
+        val zones = mutableMapOf<String, Pair<Double, Double>>()
+        val evidence = mutableMapOf<String, LevelEvidence>()
+        levelStrengths.clear()
+        chosen.forEach { (name, cluster) ->
+            val v = cluster.price
+            vals[name] = v
+            val spread = cluster.items.maxOf { it.price } - cluster.items.minOf { it.price }
+            val pad = max(v * 0.001, spread * 0.5)
+            zones[name] = (v - pad).coerceAtLeast(0.0) to v + pad
+            val sources = cluster.items.map { it.source }.distinct()
+            val details = cluster.items.groupBy { it.source + " " + it.frame }.entries.joinToString("\n") { entry ->
+                entry.key + ": " + entry.value.joinToString("; ") { it.detail + " (" + formatPrice(it.price) + ")" }
+            }
+            evidence[name] = LevelEvidence(sources, details,
+                when { sources.size >= 4 -> "Strong"; sources.size >= 2 -> "Medium"; else -> "Weak" },
+                cluster.items.size, base.updatedAt.ifBlank { coinLoreUpdatedAt })
+            levelStrengths[name] = (42 + sources.size * 9 + cluster.items.size.coerceAtMost(8) * 2).coerceAtMost(95)
+        }
+
+        val bid = latestBidBands.toList()
+        val ask = latestAskBands.toList()
+        evidence.toMap().forEach { (name, e) ->
+            val zone = zones[name] ?: return@forEach
+            val bands = if (name.startsWith("S")) bid else ask
+            if (bands.any { it.high >= zone.first && it.low <= zone.second }) {
+                evidence[name] = e.copy(sources = (e.sources + "LiquidityMapper (стаканы)").distinct(),
+                    details = e.details + "\nСтакан: найден кластер ликвидности в зоне.")
+                levelStrengths[name] = ((levelStrengths[name] ?: 50) + 4).coerceAtMost(95)
+            }
+        }
+        fun v(name: String) = vals[name]
+        activePriceLevels = PriceLevels(
+            s1=v("S1"), s2=v("S2"), s3=v("S3"), r1=v("R1"), r2=v("R2"), r3=v("R3"),
+            s1Low=zones["S1"]?.first, s1High=zones["S1"]?.second,
+            s2Low=zones["S2"]?.first, s2High=zones["S2"]?.second,
+            s3Low=zones["S3"]?.first, s3High=zones["S3"]?.second,
+            r1Low=zones["R1"]?.first, r1High=zones["R1"]?.second,
+            r2Low=zones["R2"]?.first, r2High=zones["R2"]?.second,
+            r3Low=zones["R3"]?.first, r3High=zones["R3"]?.second,
+            evidence=evidence, updatedAt=base.updatedAt)
         showSupportResistance(activePriceLevels)
     }
 
@@ -2474,14 +2539,23 @@ class MainActivity : Activity() {
         val content = TextView(this).apply {
             text = builder.toString()
             textSize = 13f
-            setTextColor(white)
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(18, 18, 18))
             setPadding(dp(18), dp(8), dp(18), dp(8))
         }
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("Источники ценовых уровней")
-            .setView(android.widget.ScrollView(this).apply { addView(content) })
+            .setView(android.widget.ScrollView(this).apply {
+                setBackgroundColor(Color.rgb(18, 18, 18))
+                addView(content)
+            })
             .setPositiveButton("Закрыть", null)
-            .show()
+            .create()
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawableResource(android.R.color.black)
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Color.rgb(0, 190, 160))
+        }
+        dialog.show()
     }
 
     private data class HybridLevelInfo(
