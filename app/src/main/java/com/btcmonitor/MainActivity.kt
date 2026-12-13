@@ -3958,13 +3958,13 @@ private class CandleChartView(
             )
         }
 
-        drawLevel(support1, "S1", green)
-        drawLevel(support2, "S2", green)
-        drawLevel(support3, "S3", green)
+        drawLevel(support1, "S1", Color.rgb(0, 105, 40))
+        drawLevel(support2, "S2", Color.rgb(0, 105, 40))
+        drawLevel(support3, "S3", Color.rgb(0, 105, 40))
 
-        drawLevel(resistance1, "R1", red)
-        drawLevel(resistance2, "R2", red)
-        drawLevel(resistance3, "R3", red)
+        drawLevel(resistance1, "R1", Color.rgb(125, 15, 30))
+        drawLevel(resistance2, "R2", Color.rgb(125, 15, 30))
+        drawLevel(resistance3, "R3", Color.rgb(125, 15, 30))
 
         shown.forEachIndexed { index, candle ->
             val absoluteIndex = startIndex + index
