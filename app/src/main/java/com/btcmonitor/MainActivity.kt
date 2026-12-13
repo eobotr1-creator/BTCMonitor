@@ -1,6 +1,7 @@
 package com.btcmonitor
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.AlarmManager
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -47,6 +48,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import okhttp3.*
+import org.jsoup.Jsoup
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -115,6 +117,10 @@ class MainActivity : Activity() {
     @Volatile private var latestAskBands: List<LiquidityBand> = emptyList()
     @Volatile private var latestLiquidityUpdateAt = 0L
     private var lastProbabilityCalculationAt = 0L
+    @Volatile private var lastCoinLoreFetchAt = 0L
+    @Volatile private var coinLoreFetchInProgress = false
+    @Volatile private var coinLoreStatus = "Ожидание внешней аналитики CoinLore"
+    @Volatile private var coinLoreUpdatedAt = "—"
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
     private val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
     private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа")
@@ -481,11 +487,34 @@ class MainActivity : Activity() {
         // R — вероятность роста, S — вероятность снижения на каждом горизонте.
         val levelsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.TOP
             setBackgroundColor(black)
             setPadding(0, dp(2), 0, dp(2))
         }
-        // Таблица остаётся на штатной позиции без вертикального смещения.
+        // Кнопка источников над таблицей.
+        val sourceInfoRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        sourceInfoRow.addView(View(this), LinearLayout.LayoutParams(0, dp(34), 1f))
+        val sourceInfoButton = TextView(this).apply {
+            text = "i"
+            textSize = 19f
+            setTextColor(white)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(1), Color.WHITE)
+            }
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Источники и подтверждения ценовых уровней"
+            setOnClickListener { showLevelSourcesDialog() }
+        }
+        sourceInfoRow.addView(sourceInfoButton, LinearLayout.LayoutParams(dp(34), dp(34)))
+        levelsPanel.addView(sourceInfoRow, LinearLayout.LayoutParams(-1, dp(34)))
 
         fun makeLevelRow(
             name: String,
@@ -513,7 +542,7 @@ class MainActivity : Activity() {
             }
             // Компактная колонка цен освобождает максимум места для полос прогноза.
             // Две цены выводятся вертикально, поэтому ширина 72dp остаётся достаточной.
-            row.addView(label, LinearLayout.LayoutParams(dp(72), dp(48)))
+            row.addView(label, LinearLayout.LayoutParams(dp(72), dp(44)))
 
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -553,21 +582,21 @@ class MainActivity : Activity() {
                     includeFontPadding = false
                 }
 
-                column.addView(percent, LinearLayout.LayoutParams(-1, dp(12)))
+                column.addView(percent, LinearLayout.LayoutParams(-1, dp(11)))
                 column.addView(
                     bar,
                     LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
-                        dp(6)
+                        dp(5)
                     ).apply {
                         topMargin = dp(1)
                         bottomMargin = dp(1)
                     }
                 )
-                column.addView(time, LinearLayout.LayoutParams(-1, dp(12)))
+                column.addView(time, LinearLayout.LayoutParams(-1, dp(11)))
                 columns.addView(
                     column,
-                    LinearLayout.LayoutParams(0, dp(30), 1f)
+                    LinearLayout.LayoutParams(0, dp(28), 1f)
                 )
                 percentages.add(percent)
                 bars.add(bar)
@@ -575,7 +604,7 @@ class MainActivity : Activity() {
 
             row.addView(
                 columns,
-                LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                LinearLayout.LayoutParams(0, dp(44), 1f).apply {
                     marginStart = dp(0)
                 }
             )
@@ -594,7 +623,7 @@ class MainActivity : Activity() {
         val s3Item = makeLevelRow("S3", red, red, green); s3View = s3Item.second
 
         listOf(r1Item, r2Item, r3Item, s1Item, s2Item, s3Item).forEach { item ->
-            levelsPanel.addView(item.first, LinearLayout.LayoutParams(-1, dp(51)))
+            levelsPanel.addView(item.first, LinearLayout.LayoutParams(-1, dp(44)))
         }
         root.addView(
             header,
@@ -703,6 +732,7 @@ class MainActivity : Activity() {
 
         fetchLatestPrice()
         fetchCandles()
+        fetchCoinLoreLevels(force = true)
         connectToBinance()
 
         handler.postDelayed(chartRefreshTask, 60_000)
@@ -1368,6 +1398,7 @@ class MainActivity : Activity() {
         override fun run() {
             if (!destroyed) {
                 fetchCandles()
+                fetchCoinLoreLevels()
                 handler.postDelayed(this, 60_000)
             }
         }
@@ -1953,42 +1984,10 @@ class MainActivity : Activity() {
                 return
             }
 
-            // Уровни пересчитываются раз в 15 минут, но вероятности могут
-            // обновляться чаще по свежим стаканам и текущей цене.
-            val calculationBucket = System.currentTimeMillis() / 900_000L
-            if (calculationBucket == lastLevelCalculationBucket) {
-                if (System.currentTimeMillis() - lastProbabilityCalculationAt >= 10_000L) {
-                    showSupportResistance(activePriceLevels)
-                }
-                return
-            }
-
-            val supports = buildHybridLevels(bids, isSupport = true, current = price)
-            val resistances = buildHybridLevels(asks, isSupport = false, current = price)
-
-            levelStrengths.clear()
-            supports.forEachIndexed { index, info ->
-                if (info != null) levelStrengths["S${index + 1}"] = info.strengthPercent
-            }
-            resistances.forEachIndexed { index, info ->
-                if (info != null) levelStrengths["R${index + 1}"] = info.strengthPercent
-            }
-            activePriceLevels = PriceLevels(
-                s1 = supports.getOrNull(0)?.price,
-                s2 = supports.getOrNull(1)?.price,
-                s3 = supports.getOrNull(2)?.price,
-                r1 = resistances.getOrNull(0)?.price,
-                r2 = resistances.getOrNull(1)?.price,
-                r3 = resistances.getOrNull(2)?.price,
-                s1Low = supports.getOrNull(0)?.zoneLow, s1High = supports.getOrNull(0)?.zoneHigh,
-                s2Low = supports.getOrNull(1)?.zoneLow, s2High = supports.getOrNull(1)?.zoneHigh,
-                s3Low = supports.getOrNull(2)?.zoneLow, s3High = supports.getOrNull(2)?.zoneHigh,
-                r1Low = resistances.getOrNull(0)?.zoneLow, r1High = resistances.getOrNull(0)?.zoneHigh,
-                r2Low = resistances.getOrNull(1)?.zoneLow, r2High = resistances.getOrNull(1)?.zoneHigh,
-                r3Low = resistances.getOrNull(2)?.zoneLow, r3High = resistances.getOrNull(2)?.zoneHigh
-            )
-            showSupportResistance(activePriceLevels)
-            // Отмечаем интервал только после успешного расчёта и отображения.
+            // Внешние цены CoinLore являются основой. Binance и стаканы
+            // только подтверждают опубликованные аналитические уровни.
+            applyExternalLevelConfirmations()
+            lastLevelCalculationBucket = System.currentTimeMillis() / 900_000L
             lastLevelCalculationBucket = calculationBucket
         } catch (_: Exception) {
             // Ошибка отдельного обновления не должна останавливать график.
@@ -2789,6 +2788,14 @@ private data class Candle(
     val volume: Double
 )
 
+private data class LevelEvidence(
+    val sources: List<String> = emptyList(),
+    val details: String = "",
+    val strength: String = "—",
+    val touches: Int = 0,
+    val updatedAt: String = ""
+)
+
 private data class PriceLevels(
     val s1: Double? = null, val s2: Double? = null, val s3: Double? = null,
     val r1: Double? = null, val r2: Double? = null, val r3: Double? = null,
@@ -2797,7 +2804,9 @@ private data class PriceLevels(
     val s3Low: Double? = null, val s3High: Double? = null,
     val r1Low: Double? = null, val r1High: Double? = null,
     val r2Low: Double? = null, val r2High: Double? = null,
-    val r3Low: Double? = null, val r3High: Double? = null
+    val r3Low: Double? = null, val r3High: Double? = null,
+    val evidence: Map<String, LevelEvidence> = emptyMap(),
+    val updatedAt: String = ""
 )
 
 private class ProbabilityBarView(
