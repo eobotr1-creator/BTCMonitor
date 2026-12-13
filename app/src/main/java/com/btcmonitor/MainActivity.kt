@@ -116,6 +116,18 @@ class MainActivity : Activity() {
     @Volatile private var latestBidBands: List<LiquidityBand> = emptyList()
     @Volatile private var latestAskBands: List<LiquidityBand> = emptyList()
     @Volatile private var latestLiquidityUpdateAt = 0L
+    @Volatile private var latestLiquidityFlowBuyUsd = 0.0
+    @Volatile private var latestLiquidityFlowSellUsd = 0.0
+    @Volatile private var latestLiquidityFlowAt = 0L
+    @Volatile private var latestLiquidityPrintBuyUsd = 0.0
+    @Volatile private var latestLiquidityPrintSellUsd = 0.0
+    @Volatile private var latestLiquidityAbsorptionBuyUsd = 0.0
+    @Volatile private var latestLiquidityAbsorptionSellUsd = 0.0
+    @Volatile private var latestLiquidityOiByVenue = mutableMapOf<String, Double>()
+    @Volatile private var latestLiquidityLiquidationLongUsd = 0.0
+    @Volatile private var latestLiquidityLiquidationShortUsd = 0.0
+    @Volatile private var latestLiquidityMarketDataAt = 0L
+
     private var lastProbabilityCalculationAt = 0L
     @Volatile private var lastCoinLoreFetchAt = 0L
     @Volatile private var coinLoreFetchInProgress = false
@@ -1892,7 +1904,12 @@ class MainActivity : Activity() {
     private data class LiquidityBand(
         val low: Double,
         val high: Double,
-        val usd: Double
+        val usd: Double,
+        val venue: String = "unknown",
+        val timestamp: Long = 0L,
+        val coarse: Boolean = false,
+        val step: Double? = null,
+        val epoch: Long? = null
     )
 
     private data class LiquidityCluster(
@@ -1933,6 +1950,15 @@ class MainActivity : Activity() {
                     handler.post {
                         if (!destroyed && selectedSymbol == "BTCUSDT") {
                             parseLiquidityData(json)
+                        }
+                    }
+                }
+
+                @JavascriptInterface
+                fun onLiquidityMarketData(json: String) {
+                    handler.post {
+                        if (!destroyed && selectedSymbol == "BTCUSDT") {
+                            parseLiquidityMarketData(json)
                         }
                     }
                 }
@@ -2054,6 +2080,114 @@ class MainActivity : Activity() {
      * 2) реальные кластеры ликвидности из объединённых стаканов LiquidityMapperFast;
      * 3) объединение близких ценовых зон и повышение оценки при совпадении источников.
      */
+    /**
+     * Принимает дополнительные потоки оригинального LiquidityMapperFast:
+     * крупные сделки, taker flow, ленту, поглощение, ликвидации и OI.
+     * Храним только компактные агрегаты для подтверждения уровней.
+     */
+    private fun parseLiquidityMarketData(json: String) {
+        try {
+            val root = JSONObject(json)
+            if (root.optString("coin") != "BTC") return
+            val payload = root.opt("payload")
+            val type = root.optString("type")
+            val now = System.currentTimeMillis()
+
+            when (type) {
+                "flow" -> {
+                    val rows = payload as? JSONArray ?: return
+                    var buy = 0.0
+                    var sell = 0.0
+                    for (i in 0 until rows.length()) {
+                        val row = rows.optJSONArray(i) ?: continue
+                        val buyUsd = row.optDouble(2, 0.0)
+                        val sellUsd = row.optDouble(3, 0.0)
+                        if (buyUsd.isFinite() && buyUsd > 0.0) buy += buyUsd
+                        if (sellUsd.isFinite() && sellUsd > 0.0) sell += sellUsd
+                    }
+                    latestLiquidityFlowBuyUsd = buy
+                    latestLiquidityFlowSellUsd = sell
+                    latestLiquidityFlowAt = now
+                }
+                "prints" -> {
+                    val rows = payload as? JSONArray ?: return
+                    var buy = 0.0
+                    var sell = 0.0
+                    for (i in 0 until rows.length()) {
+                        val row = rows.optJSONObject(i) ?: continue
+                        val usd = row.optDouble("usd", 0.0)
+                        if (!usd.isFinite() || usd <= 0.0) continue
+                        if (row.optString("side") == "buy") buy += usd else sell += usd
+                    }
+                    latestLiquidityPrintBuyUsd = buy
+                    latestLiquidityPrintSellUsd = sell
+                }
+                "liquidations" -> {
+                    val rows = payload as? JSONArray ?: return
+                    var longs = 0.0
+                    var shorts = 0.0
+                    for (i in 0 until rows.length()) {
+                        val row = rows.optJSONObject(i) ?: continue
+                        val usd = row.optDouble("usd", 0.0)
+                        if (!usd.isFinite() || usd <= 0.0) continue
+                        if (row.optString("side") == "long") longs += usd else shorts += usd
+                    }
+                    latestLiquidityLiquidationLongUsd = longs
+                    latestLiquidityLiquidationShortUsd = shorts
+                }
+                "absorption" -> {
+                    val obj = payload as? JSONObject ?: return
+                    val groups = obj.optJSONArray("groups") ?: JSONArray()
+                    var buy = 0.0
+                    var sell = 0.0
+                    for (i in 0 until groups.length()) {
+                        val group = groups.optJSONObject(i) ?: continue
+                        val steps = group.optJSONArray("steps") ?: continue
+                        var amount = 0.0
+                        for (j in 0 until steps.length()) {
+                            val step = steps.optJSONArray(j) ?: continue
+                            amount += step.optDouble(3, 0.0).coerceAtLeast(0.0)
+                        }
+                        if (group.optString("side") == "buy") buy += amount else sell += amount
+                    }
+                    latestLiquidityAbsorptionBuyUsd = buy
+                    latestLiquidityAbsorptionSellUsd = sell
+                }
+                "oi" -> {
+                    val obj = payload as? JSONObject ?: return
+                    val instrument = obj.optString("instrumentId")
+                    val venue = instrument.substringBefore(":").lowercase(Locale.US)
+                    val reading = obj.optJSONObject("reading") ?: return
+                    val base = reading.optDouble("base", Double.NaN)
+                    if (venue.isNotBlank() && base.isFinite() && base > 0.0) {
+                        latestLiquidityOiByVenue[venue] = base
+                    }
+                }
+                "tape" -> {
+                    // TapeBatch — компактная лента завершённых рыночных ордеров.
+                    // Используем её как резервный источник объёма, если prints пусты.
+                    val obj = payload as? JSONObject ?: return
+                    val values = obj.optJSONArray("usd") ?: return
+                    var total = 0.0
+                    for (i in 0 until values.length()) {
+                        val usd = values.optDouble(i, 0.0)
+                        if (usd.isFinite() && usd > 0.0) total += usd
+                    }
+                    if (total > 0.0 && latestLiquidityPrintBuyUsd + latestLiquidityPrintSellUsd <= 0.0) {
+                        latestLiquidityPrintBuyUsd = total * 0.5
+                        latestLiquidityPrintSellUsd = total * 0.5
+                    }
+                }
+            }
+            latestLiquidityMarketDataAt = now
+            if (now - lastExternalConfirmationAt >= 10_000L) {
+                applyExternalLevelConfirmations()
+            }
+        } catch (_: Exception) {
+            // Не допускаем, чтобы повреждённый поток остановил график или стакан.
+        }
+    }
+
     private fun parseLiquidityData(json: String) {
         val price = currentPrice
         if (price <= 0.0 || selectedSymbol != "BTCUSDT") return
@@ -2076,7 +2210,12 @@ class MainActivity : Activity() {
             fun readSide(
                 side: JSONObject?,
                 destination: MutableList<LiquidityBand>,
-                isBid: Boolean
+                isBid: Boolean,
+                currentVenue: String,
+                currentTimestamp: Long,
+                currentCoarse: Boolean,
+                currentStep: Double?,
+                currentEpoch: Long?
             ) {
                 if (side == null) return
                 val lows = side.optJSONArray("lo") ?: return
@@ -2095,7 +2234,7 @@ class MainActivity : Activity() {
                     ) continue
 
                     if (isBid && high < price) {
-                        destination.add(LiquidityBand(low, high, usd))
+                        destination.add(LiquidityBand(low, high, usd, venue = currentVenue, timestamp = currentTimestamp, coarse = currentCoarse, step = currentStep, epoch = currentEpoch))
                         acceptedBidLevels++
                     } else if (!isBid && low > price) {
                         destination.add(LiquidityBand(low, high, usd))
@@ -2106,8 +2245,13 @@ class MainActivity : Activity() {
 
             for (i in 0 until books.length()) {
                 val book = books.optJSONObject(i) ?: continue
-                readSide(book.optJSONObject("bids"), bids, true)
-                readSide(book.optJSONObject("asks"), asks, false)
+                val venue = book.optString("venue", "unknown")
+                val timestamp = book.optLong("timestamp", 0L)
+                val coarse = book.optBoolean("coarse", false)
+                val step = book.optDouble("step", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+                val epoch = book.optLong("epoch", 0L).takeIf { it > 0L }
+                readSide(book.optJSONObject("bids"), bids, true, venue, timestamp, coarse, step, epoch)
+                readSide(book.optJSONObject("asks"), asks, false, venue, timestamp, coarse, step, epoch)
             }
 
             liquidityFeedDiagnostics =
