@@ -1980,14 +1980,15 @@ class MainActivity : Activity() {
 
             if (!timeframeCandles.keys.containsAll(requiredLevelTimeframes)) {
                 liquidityFeedDiagnostics =
-                    "Ожидание свечей: загружено ${timeframeCandles.keys.intersect(requiredLevelTimeframes).size}/7 таймфреймов"
+                    "Ожидание свечей: загружено ${timeframeCandles.keys.intersect(requiredLevelTimeframes).size}/8 таймфреймов"
+                applyExternalLevelConfirmations()
                 return
             }
 
-            // Внешние цены CoinLore являются основой. Binance и стаканы
-            // только подтверждают опубликованные аналитические уровни.
+            val calculationBucket = System.currentTimeMillis() / 900_000L
+            // Внешние цены CoinLore остаются базовыми. Свежие Binance-свечи
+            // и стаканы лишь добавляют подтверждения к уже опубликованным ценам.
             applyExternalLevelConfirmations()
-            lastLevelCalculationBucket = System.currentTimeMillis() / 900_000L
             lastLevelCalculationBucket = calculationBucket
         } catch (_: Exception) {
             // Ошибка отдельного обновления не должна останавливать график.
@@ -2080,9 +2081,15 @@ class MainActivity : Activity() {
                 .map { pageText.indexOf("Bitcoin Support & Resistance Levels (" + it + ")", start + heading.length, true) }
                 .filter { it > start }
                 .minOrNull() ?: -1
-            val end = listOf(endNearest, endNextFrame)
-                .filter { it > start }
-                .minOrNull() ?: minOf(pageText.length, start + 1800)
+            val stampStart = if (endNearest >= 0) {
+                pageText.indexOf("Levels as of", endNearest, ignoreCase = true)
+            } else -1
+            val end = when {
+                stampStart >= 0 -> minOf(pageText.length, stampStart + 150)
+                endNearest >= 0 -> minOf(pageText.length, endNearest + 120)
+                endNextFrame > start -> endNextFrame
+                else -> minOf(pageText.length, start + 1800)
+            }
             val section = pageText.substring(start, end)
 
             val timeMatch = Regex("""Levels as of ([^·]+)""").find(section)
