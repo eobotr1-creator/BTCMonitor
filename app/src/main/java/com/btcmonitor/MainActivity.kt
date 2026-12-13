@@ -2146,7 +2146,7 @@ class MainActivity : Activity() {
                         var amount = 0.0
                         for (j in 0 until steps.length()) {
                             val step = steps.optJSONArray(j) ?: continue
-                            amount += step.optDouble(3, 0.0).coerceAtLeast(0.0)
+                            amount += step.optDouble(1, 0.0).coerceAtLeast(0.0)
                         }
                         if (group.optString("side") == "buy") buy += amount else sell += amount
                     }
@@ -2237,7 +2237,7 @@ class MainActivity : Activity() {
                         destination.add(LiquidityBand(low, high, usd, venue = currentVenue, timestamp = currentTimestamp, coarse = currentCoarse, step = currentStep, epoch = currentEpoch))
                         acceptedBidLevels++
                     } else if (!isBid && low > price) {
-                        destination.add(LiquidityBand(low, high, usd))
+                        destination.add(LiquidityBand(low, high, usd, venue = currentVenue, timestamp = currentTimestamp, coarse = currentCoarse, step = currentStep, epoch = currentEpoch))
                         acceptedAskLevels++
                     }
                 }
