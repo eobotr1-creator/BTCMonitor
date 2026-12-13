@@ -2256,53 +2256,75 @@ class MainActivity : Activity() {
             candidate.score += (candidate.timeframes.size - 1).coerceAtLeast(0) * 1.8
         }
 
-        // Уровни выбираются последовательно от текущей цены наружу.
-        // Ближний слой строится на младших ТФ, средний — на 4h/1d,
-        // глубокий — на 1d/1w/1M. Это не позволяет сильному дальнему
-        // экстремуму перепрыгнуть через реальную промежуточную зону.
-        val nearFrames = setOf("1m", "5m", "15m", "1h")
-        val mediumFrames = setOf("1h", "4h", "1d")
-        val deepFrames = setOf("1d", "1w", "1M")
-        val selected = mutableListOf<HybridLevelCandidate>()
+        // Сначала выбираем реальные подтверждённые кластеры по масштабу
+        // структуры. Важное отличие: дневной экстремум сам по себе не может
+        // стать глубоким недельным/месячным уровнем.
+        val nearFrames = setOf("15m", "1h")
+        val mediumFrames = setOf("4h", "1d")
+        val deepFrames = setOf("1w", "1M")
 
-        fun isBeyondPrevious(candidate: HybridLevelCandidate, previous: HybridLevelCandidate?): Boolean {
+        fun isOnCorrectSide(candidate: HybridLevelCandidate): Boolean =
+            if (isSupport) candidate.price < current else candidate.price > current
+
+        fun isFarther(candidate: HybridLevelCandidate, previous: HybridLevelCandidate?, minGapPct: Double): Boolean {
             if (previous == null) return true
-            val separation = current * 0.0025
-            return if (isSupport) {
-                candidate.price < previous.price - separation
-            } else {
-                candidate.price > previous.price + separation
-            }
+            val minGap = current * minGapPct
+            return if (isSupport) candidate.price <= previous.price - minGap
+            else candidate.price >= previous.price + minGap
         }
 
-        fun pickLayer(
-            preferredFrames: Set<String>,
+        // Уровень принимается только при повторном тесте либо при согласии
+        // нескольких таймфреймов. Одиночная случайная свеча отбрасывается.
+        fun isConfirmed(candidate: HybridLevelCandidate): Boolean =
+            candidate.touches >= 2 || candidate.timeframes.size >= 2
+
+        fun pickNearestConfirmed(
+            frames: Set<String>,
             previous: HybridLevelCandidate?,
-            minimumScore: Double
+            minGapPct: Double,
+            minScore: Double
         ): HybridLevelCandidate? {
-            val ordered = candidates
+            return candidates.asSequence()
                 .filter { candidate ->
-                    candidate !in selected &&
-                        candidate.score >= minimumScore &&
-                        isBeyondPrevious(candidate, previous) &&
-                        if (isSupport) candidate.price < current else candidate.price > current
+                    isOnCorrectSide(candidate) &&
+                        candidate.timeframes.any { it in frames } &&
+                        isConfirmed(candidate) &&
+                        candidate.score >= minScore &&
+                        isFarther(candidate, previous, minGapPct)
                 }
                 .sortedBy { candidate ->
                     if (isSupport) -candidate.price else candidate.price
                 }
-
-            val preferred = ordered.firstOrNull { candidate ->
-                candidate.timeframes.any { it in preferredFrames }
-            }
-            val chosen = preferred ?: ordered.firstOrNull()
-            if (chosen != null) selected.add(chosen)
-            return chosen
+                .firstOrNull()
         }
 
-        val nearLevel = pickLayer(nearFrames, null, 1.8)
-        val mediumLevel = pickLayer(mediumFrames, nearLevel, 2.0)
+        // S1/R1: подтверждённая локальная структура 15m/1h.
+        val nearLevel = pickNearestConfirmed(
+            frames = nearFrames,
+            previous = null,
+            minGapPct = 0.0,
+            minScore = 2.8
+        )
+
+        // S2/R2: только промежуточная структура 4h/1d.
+        // Не допускаем выдавать соседнюю свечную отметку за новый уровень.
+        val mediumLevel = pickNearestConfirmed(
+            frames = mediumFrames,
+            previous = nearLevel,
+            minGapPct = 0.006,
+            minScore = 3.2
+        )
+
+        // S3/R3: обязательное подтверждение недельной или месячной истории.
+        // Если такой зоны нет, оставляем уровень пустым вместо подстановки
+        // ещё одного дневного экстремума.
         val deepPrevious = mediumLevel ?: nearLevel
-        val deepLevel = pickLayer(deepFrames, deepPrevious, 2.2)
+        val deepLevel = pickNearestConfirmed(
+            frames = deepFrames,
+            previous = deepPrevious,
+            minGapPct = 0.010,
+            minScore = 3.5
+        )
 
         return listOf(nearLevel, mediumLevel, deepLevel).map { candidate ->
             candidate?.let {
