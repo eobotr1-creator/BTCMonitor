@@ -175,8 +175,6 @@ class MainActivity : Activity() {
     private val timeframeCandles = ConcurrentHashMap<String, List<Candle>>()
     @Volatile private var timeframeRequestGeneration = 0
     private val requiredLevelTimeframes = setOf("1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M")
-    // Уровни фиксируются на 15 минут и не следуют за каждой новой ценой.
-    @Volatile private var lastLevelCalculationBucket = -1L
     private val levelStrengths = ConcurrentHashMap<String, Int>()
 
     // Контрольный рыночный пример пользователя. Это эталон для аудита алгоритма,
@@ -1453,8 +1451,6 @@ class MainActivity : Activity() {
 
         currentPrice = 0.0
         currentPercent = 0.0
-        lastLevelCalculationBucket = -1L
-
         candles.clear()
 
         updateCurrencyHeader()
@@ -1622,8 +1618,8 @@ class MainActivity : Activity() {
         crossExchangeCandles.clear()
         fetchCrossExchangeCandles(symbol)
 
-        // Ближние уровни: 5m/15m/1h. Средние: 4h/1d.
-        // Глобальные уровни: дневная история за ~2,7 года и недельная за ~10 лет.
+        // Загружаем полный набор историй для единого расчёта рыночной структуры.
+        // Ни один конкретный таймфрейм не закреплён за S1/S2/S3 или R1/R2/R3.
         // Binance ограничивает один запрос 1000 свечами.
         val frames = listOf(
             "1m" to 1000,
@@ -2339,8 +2335,8 @@ class MainActivity : Activity() {
                 "Поток стаканов: книг ${books.length()} | BUY уровней $rawBidLevels (ниже цены: $acceptedBidLevels) | " +
                 "SELL уровней $rawAskLevels (выше цены: $acceptedAskLevels)"
 
-            // Обновляем реальный стакан при каждом сообщении движка, а не
-            // только раз в 15 минут: уровни фиксированы, ликвидность — живая.
+            // Обновляем реальный стакан при каждом сообщении движка.
+            // Уровни пересчитываются по актуальным доступным подтверждениям с защитой от частого запуска.
             latestBidBands = bids.toList()
             latestAskBands = asks.toList()
             latestLiquidityUpdateAt = System.currentTimeMillis()
@@ -2350,14 +2346,11 @@ class MainActivity : Activity() {
             if (liquidityBandFirstSeen.size > 6000) liquidityBandFirstSeen.clear()
 
             val loadedFrames = timeframeCandles.keys.intersect(requiredLevelTimeframes).size
-            // Не блокируем уровни из-за отсутствия одного ТФ: расчёт использует
-            // все доступные истории, а CoinLore остаётся независимой базой.
+            // Недоступность отдельного периода не блокирует расчёт по остальной истории.
             liquidityFeedDiagnostics =
-                "История для уровней: доступно $loadedFrames/8 таймфреймов; используются все загруженные данные"
+                "История для уровней: доступно $loadedFrames/8 периодов; расчёт объединяет все загруженные данные"
 
-            val calculationBucket = System.currentTimeMillis() / 900_000L
             applyExternalLevelConfirmations()
-            lastLevelCalculationBucket = calculationBucket
         } catch (_: Exception) {
             // Ошибка отдельного обновления не должна останавливать график.
         }
@@ -2739,10 +2732,7 @@ class MainActivity : Activity() {
                 else listOf("R1", "R2", "R3")
             val used = mutableSetOf<Cluster>()
             val result = mutableListOf<Pair<String, Cluster>>()
-
-            val nearFrames = setOf("1m", "5m", "15m", "1h")
-            val mediumFrames = setOf("4h", "1d")
-            val deepFrames = setOf("1w", "1M")
+            clusterCounts[if (support) "S" else "R"] = clusters.size
 
             fun confirmed(cluster: Cluster): Boolean {
                 val sources = cluster.items.map { it.source }.distinct()
@@ -2750,59 +2740,55 @@ class MainActivity : Activity() {
                 val hasMarketStructure = cluster.items.any {
                     it.source != "CoinLore" && it.frame != "опубликованные периоды"
                 }
-                // CoinLore подтверждает свечную зону, но не заменяет её.
+                // CoinLore подтверждает свечную зону, но не заменяет рыночную структуру.
                 return cluster.items.size >= 2 || sources.size >= 2 ||
                     (hasCoinLore && hasMarketStructure)
             }
 
-            fun isFarEnough(cluster: Cluster, previous: Cluster?): Boolean {
-                if (previous == null) return true
-                // Убираем дубли, но не задаём процентный потолок глубины.
-                val separation = max(previous.price * 0.0035, price * 0.001)
-                return if (support) cluster.price <= previous.price - separation
-                    else cluster.price >= previous.price + separation
-            }
-
-            fun pickForHorizon(
-                frames: Set<String>,
-                previous: Cluster?,
-                minimumScore: Double
-            ): Cluster? {
+            fun pickForDepth(index: Int): Cluster? {
+                // Глубина определяется положением зоны относительно рынка и
+                // независимыми подтверждениями, а НЕ принадлежностью к таймфрейму.
+                // Для R3/S3 нет верхнего ограничения расстояния.
+                val minDistanceFromPrice = when (index) {
+                    0 -> 0.0
+                    1 -> 0.025
+                    else -> 0.10
+                }
+                val minGapFromPrevious = when (index) {
+                    0 -> 0.0
+                    1 -> 0.015
+                    else -> 0.05
+                }
+                val previous = result.lastOrNull()?.second
                 return ordered.asSequence()
-                    .filter { it !in used && isFarEnough(it, previous) }
+                    .filter { it !in used }
                     .filter { cluster ->
-                        cluster.items.any { it.frame in frames } &&
+                        val distance = kotlin.math.abs(cluster.price - price) / price
+                        val gap = previous?.let {
+                            kotlin.math.abs(cluster.price - it.price) / price
+                        } ?: Double.POSITIVE_INFINITY
+                        distance >= minDistanceFromPrice &&
+                            gap >= minGapFromPrevious &&
                             confirmed(cluster) &&
-                            cluster.score >= minimumScore
+                            cluster.score >= when (index) {
+                                0 -> 1.0
+                                1 -> 2.0
+                                else -> 2.5
+                            }
                     }
                     .minByOrNull { kotlin.math.abs(it.price - price) }
             }
 
-            // S1/R1: ближайшая подтверждённая краткосрочная структура.
-            val first = pickForHorizon(nearFrames, null, 1.0)
-            if (first != null) {
-                used.add(first)
-                result.add(labels[0] to first)
+            for (index in 0..2) {
+                val selected = pickForDepth(index) ?: continue
+                used.add(selected)
+                result.add(labels[index] to selected)
             }
 
-            // S2/R2: независимая зона, сформированная на 4H/1D.
-            val second = pickForHorizon(mediumFrames, first, 2.0)
-            if (second != null) {
-                used.add(second)
-                result.add(labels[1] to second)
-            }
-
-            // S3/R3: недельная/месячная историческая зона.
-            // Ограничения максимального расстояния от текущей цены нет.
-            val third = pickForHorizon(deepFrames, second ?: first, 2.5)
-            if (third != null) {
-                used.add(third)
-                result.add(labels[2] to third)
-            }
-
-            return result.sortedBy { labels.indexOf(it.first) }
+            return result
         }
 
+        val clusterCounts = mutableMapOf<String, Int>()
         val chosen = select(true) + select(false)
         val vals = mutableMapOf<String, Double>()
         val zones = mutableMapOf<String, Pair<Double, Double>>()
@@ -2862,7 +2848,22 @@ class MainActivity : Activity() {
             r1Low=zones["R1"]?.first, r1High=zones["R1"]?.second,
             r2Low=zones["R2"]?.first, r2High=zones["R2"]?.second,
             r3Low=zones["R3"]?.first, r3High=zones["R3"]?.second,
-            evidence=evidence, updatedAt=base.updatedAt)
+            evidence=evidence, updatedAt=base.updatedAt,
+            sourceDiagnostics = buildString {
+                append(base.sourceDiagnostics)
+                append("\nОбщий расчёт без привязки S1/R1, S2/R2, S3/R3 к таймфреймам.")
+                append("\nКандидатов: ").append(candidates.size)
+                append(" | кластеров поддержки: ").append(clusterCounts["S"] ?: 0)
+                append(" | кластеров сопротивления: ").append(clusterCounts["R"] ?: 0)
+                append("\nИсточники кандидатов: ")
+                append(candidates.groupBy { it.source }.entries.joinToString("; ") { it.key + " — " + it.value.size })
+                append("\nВыбранные зоны: ")
+                append(chosen.joinToString("; ") { (name, cluster) ->
+                    name + " " + formatPrice(cluster.price) + " (сигналов " + cluster.items.size +
+                        ", score " + String.format(Locale.US, "%.2f", cluster.score) + ")"
+                }.ifBlank { "пока нет достаточно подтверждённых зон" })
+                append("\nГлубина: S2/R2 от 2,5% от цены; S3/R3 от 10%; верхнего предела глубины нет.")
+            })
         activePriceLevels = updatedLevels
         // Only the final lightweight view update returns to the main thread.
         handler.post {
