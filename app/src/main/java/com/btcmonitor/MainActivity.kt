@@ -186,16 +186,6 @@ class MainActivity : Activity() {
     // Последний набор уровней и свежий снимок объединённых стаканов.
     @Volatile private var activePriceLevels = PriceLevels()
     @Volatile private var frozenPriceLevelsAt = 0L
-    // Кандидат на замену уровня должен сохраняться не менее 15 минут
-    // и быть замечен минимум в трёх независимых расчётах.
-    private data class PendingLevelUpdate(
-        val price: Double,
-        val low: Double?,
-        val high: Double?,
-        val firstSeenAt: Long,
-        val observations: Int
-    )
-    private val pendingLevelUpdates = mutableMapOf<String, PendingLevelUpdate>()
     @Volatile private var latestBidBands: List<LiquidityBand> = emptyList()
     @Volatile private var latestAskBands: List<LiquidityBand> = emptyList()
     @Volatile private var latestLiquidityUpdateAt = 0L
@@ -217,7 +207,6 @@ class MainActivity : Activity() {
     @Volatile private var coinLoreFetchInProgress = false
     @Volatile private var coinLoreStatus = "Ожидание внешней аналитики CoinLore"
     @Volatile private var coinLoreUpdatedAt = "—"
-    @Volatile private var lastExternalConfirmationAt = 0L
     private val crossExchangeCandles = ConcurrentHashMap<String, ConcurrentHashMap<String, List<Candle>>>()
     @Volatile private var crossExchangeStatus = "Ожидание Bybit и OKX"
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
@@ -1503,7 +1492,6 @@ class MainActivity : Activity() {
         setLevelText(r2View, "R2", null, red)
         setLevelText(r3View, "R3", null, red)
         levelStrengths.clear()
-        pendingLevelUpdates.clear()
         activePriceLevels = if (newSymbol == "BTCUSDT") {
             loadFrozenPriceLevels() ?: PriceLevels()
         } else {
@@ -1514,7 +1502,6 @@ class MainActivity : Activity() {
         }
         externalPriceLevels = PriceLevels()
         lastCoinLoreFetchAt = 0L
-        lastExternalConfirmationAt = 0L
         latestBidBands = emptyList()
         latestAskBands = emptyList()
         latestLiquidityUpdateAt = 0L
@@ -2419,9 +2406,7 @@ class MainActivity : Activity() {
                 }
             }
             latestLiquidityMarketDataAt = now
-            if (now - lastExternalConfirmationAt >= 10_000L) {
-                applyExternalLevelConfirmations()
-            }
+            applyExternalLevelConfirmations()
         } catch (_: Exception) {
             // Не допускаем, чтобы повреждённый поток остановил график или стакан.
         }
@@ -2961,10 +2946,16 @@ class MainActivity : Activity() {
                 else -> 2.5
             } + externalEvidence.touches.coerceAtMost(10) * 0.2
 
-            val totalWeight = externalWeight + matching.sumOf { it.weight }
+            val rawMarketWeight = matching.sumOf { it.weight }
+            val appliedMarketWeight = rawMarketWeight.coerceAtMost(externalWeight)
+            val marketAverage = if (rawMarketWeight > 0.0) {
+                matching.sumOf { it.price * it.weight } / rawMarketWeight
+            } else anchor
+            // Даже при большом количестве свечных совпадений внешний ориентир
+            // сохраняет не менее половины веса итоговой цены.
             val refinedPrice = if (matching.isEmpty()) anchor else
-                (anchor * externalWeight + matching.sumOf { it.price * it.weight }) /
-                    totalWeight.coerceAtLeast(0.001)
+                (anchor * externalWeight + marketAverage * appliedMarketWeight) /
+                    (externalWeight + appliedMarketWeight).coerceAtLeast(0.001)
 
             val externalBounds = externalZone(name)
             val allPrices = matching.map { it.price } + listOfNotNull(externalBounds.first, anchor, externalBounds.second)
@@ -3061,7 +3052,6 @@ class MainActivity : Activity() {
         // Единственная точка публикации и фиксации новых уровней.
         frozenPriceLevelsAt = now
         activePriceLevels = updated
-        levelStrengths.toMap()
         saveFrozenPriceLevels(updated)
         handler.post {
             if (!destroyed && selectedSymbol == "BTCUSDT") {
@@ -3075,6 +3065,7 @@ class MainActivity : Activity() {
      * Смена цены сама по себе не изменяет эти значения.
      */
     private fun loadFrozenPriceLevels(): PriceLevels? {
+        frozenPriceLevelsAt = 0L
         if (selectedSymbol != "BTCUSDT") return null
         val raw = preferences.getString("frozen_btc_levels_v1", null) ?: return null
         return try {
@@ -3084,7 +3075,7 @@ class MainActivity : Activity() {
                 return value.takeIf { it.isFinite() && it > 0.0 }
             }
             frozenPriceLevelsAt = obj.optLong("frozenAt", 0L).takeIf { it > 0L } ?: System.currentTimeMillis()
-            PriceLevels(
+            val restored = PriceLevels(
                 s1 = number("s1"), s2 = number("s2"), s3 = number("s3"),
                 r1 = number("r1"), r2 = number("r2"), r3 = number("r3"),
                 s1Low = number("s1Low"), s1High = number("s1High"),
@@ -3094,8 +3085,11 @@ class MainActivity : Activity() {
                 r2Low = number("r2Low"), r2High = number("r2High"),
                 r3Low = number("r3Low"), r3High = number("r3High"),
                 updatedAt = obj.optString("updatedAt", ""),
-                sourceDiagnostics = "Восстановлены сохранённые уровни; ожидание нового подтверждённого изменения структуры."
+                sourceDiagnostics = "Восстановлены сохранённые уровни; фиксация действует до следующего часового пересчёта."
             )
+            // Однократно мигрируем старое сохранение без отметки времени.
+            saveFrozenPriceLevels(restored)
+            restored
         } catch (_: Exception) {
             null
         }
@@ -3127,143 +3121,12 @@ class MainActivity : Activity() {
         levels.s1 != null || levels.s2 != null || levels.s3 != null ||
             levels.r1 != null || levels.r2 != null || levels.r3 != null
 
-    /**
-     * Не публикует каждое новое значение расчёта.
-     * Малые отклонения до 0,6% игнорируются. Более крупная замена принимается,
-     * только если кандидат стабилен минимум 15 минут и подтверждён 3 расчётами.
-     * Если цена пересекла старый уровень и кандидат временно отсутствует,
-     * старое значение остаётся на экране, а не исчезает из-за фильтра по цене.
-     */
-    private fun stabilizePriceLevels(
-        candidate: PriceLevels,
-        previousStrengths: Map<String, Int>,
-        calculatedStrengths: Map<String, Int>
-    ): PriceLevels {
-        val old = activePriceLevels
-        val now = System.currentTimeMillis()
-        val replacementDelay = 15L * 60L * 1000L
-        val replacementThreshold = 0.006
-        val candidateTolerance = 0.003
-        val chosenValues = mutableMapOf<String, Double?>()
-        val chosenZones = mutableMapOf<String, Pair<Double?, Double?>>()
-        val chosenEvidence = mutableMapOf<String, LevelEvidence>()
-        val chosenStrengths = mutableMapOf<String, Int>()
-
-        fun value(levels: PriceLevels, name: String): Double? = when (name) {
-            "S1" -> levels.s1; "S2" -> levels.s2; "S3" -> levels.s3
-            "R1" -> levels.r1; "R2" -> levels.r2; else -> levels.r3
-        }
-        fun zone(levels: PriceLevels, name: String): Pair<Double?, Double?> = when (name) {
-            "S1" -> levels.s1Low to levels.s1High
-            "S2" -> levels.s2Low to levels.s2High
-            "S3" -> levels.s3Low to levels.s3High
-            "R1" -> levels.r1Low to levels.r1High
-            "R2" -> levels.r2Low to levels.r2High
-            else -> levels.r3Low to levels.r3High
-        }
-
-        for (name in listOf("S1", "S2", "S3", "R1", "R2", "R3")) {
-            val oldValue = value(old, name)
-            val newValue = value(candidate, name)
-            val oldZone = zone(old, name)
-            val newZone = zone(candidate, name)
-            var selected = oldValue
-            var selectedZone = oldZone
-            var acceptedNew = false
-
-            when {
-                oldValue == null && newValue != null -> {
-                    selected = newValue
-                    selectedZone = newZone
-                    acceptedNew = true
-                    pendingLevelUpdates.remove(name)
-                }
-                oldValue != null && newValue == null -> {
-                    // Не удаляем уровень только потому, что цена пересекла его.
-                    pendingLevelUpdates.remove(name)
-                }
-                oldValue != null && newValue != null -> {
-                    val difference = kotlin.math.abs(newValue - oldValue) / oldValue
-                    if (difference <= replacementThreshold) {
-                        pendingLevelUpdates.remove(name)
-                    } else {
-                        val pending = pendingLevelUpdates[name]
-                        val next = if (
-                            pending != null &&
-                            kotlin.math.abs(newValue - pending.price) / pending.price <= candidateTolerance
-                        ) {
-                            pending.copy(
-                                price = newValue,
-                                low = newZone.first,
-                                high = newZone.second,
-                                observations = pending.observations + 1
-                            )
-                        } else {
-                            PendingLevelUpdate(
-                                newValue, newZone.first, newZone.second, now, 1
-                            )
-                        }
-                        pendingLevelUpdates[name] = next
-                        if (
-                            next.observations >= 3 &&
-                            now - next.firstSeenAt >= replacementDelay
-                        ) {
-                            selected = newValue
-                            selectedZone = newZone
-                            acceptedNew = true
-                            pendingLevelUpdates.remove(name)
-                        }
-                    }
-                }
-            }
-
-            chosenValues[name] = selected
-            chosenZones[name] = selectedZone
-            chosenEvidence[name] = if (acceptedNew) {
-                candidate.evidence[name] ?: old.evidence[name] ?: LevelEvidence()
-            } else {
-                old.evidence[name] ?: candidate.evidence[name] ?: LevelEvidence()
-            }
-            chosenStrengths[name] = if (acceptedNew) {
-                calculatedStrengths[name] ?: previousStrengths[name] ?: 50
-            } else {
-                previousStrengths[name] ?: calculatedStrengths[name] ?: 50
-            }
-        }
-
-        levelStrengths.clear()
-        levelStrengths.putAll(chosenStrengths)
-
-        val changedNames = pendingLevelUpdates.keys.sorted()
-        val diagnostics = buildString {
-            append(candidate.sourceDiagnostics)
-            append("\nФиксация уровней: небольшие сдвиги до 0,6% игнорируются.")
-            append("\nЗамена уровня — после стабильного кандидата не менее 15 минут и 3 расчётов.")
-            append("\nОжидают подтверждения: ")
-            append(if (changedNames.isEmpty()) "нет" else changedNames.joinToString(", "))
-            append("\nПересечение уровня ценой не удаляет его автоматически.")
-        }
-
-        return PriceLevels(
-            s1 = chosenValues["S1"], s2 = chosenValues["S2"], s3 = chosenValues["S3"],
-            r1 = chosenValues["R1"], r2 = chosenValues["R2"], r3 = chosenValues["R3"],
-            s1Low = chosenZones["S1"]?.first, s1High = chosenZones["S1"]?.second,
-            s2Low = chosenZones["S2"]?.first, s2High = chosenZones["S2"]?.second,
-            s3Low = chosenZones["S3"]?.first, s3High = chosenZones["S3"]?.second,
-            r1Low = chosenZones["R1"]?.first, r1High = chosenZones["R1"]?.second,
-            r2Low = chosenZones["R2"]?.first, r2High = chosenZones["R2"]?.second,
-            r3Low = chosenZones["R3"]?.first, r3High = chosenZones["R3"]?.second,
-            evidence = chosenEvidence,
-            updatedAt = if (hasAnyPriceLevel(old)) old.updatedAt else candidate.updatedAt,
-            sourceDiagnostics = diagnostics
-        )
-    }
-
     private fun showLevelSourcesDialog() {
         val levels = activePriceLevels
         val names = listOf("R1", "R2", "R3", "S1", "S2", "S3")
         val builder = StringBuilder()
-        builder.append("Внешний аналитический источник: CoinLore\n")
+        builder.append("Внешний аналитический источник: CoinLore (сейчас подключён один аналитический поставщик)\n")
+        builder.append("Правило публикации: уровни фиксируются на 60 минут; цена и новые свечи не двигают их внутри часа.\n")
         builder.append("Последняя распознанная дата CoinLore: ")
             .append(levels.updatedAt.ifBlank { coinLoreUpdatedAt })
             .append("\n")
@@ -3299,7 +3162,7 @@ class MainActivity : Activity() {
             }
         }
         builder.append(
-            "CoinLore — внешний аналитический поставщик. Binance и стаканы — отдельные рыночные данные для проверки, а не независимые аналитические прогнозы."
+            "CoinLore задаёт исходные уровни. Binance, Bybit и OKX проверяют и уточняют только близкие зоны; они не создают уровни самостоятельно. Стакан влияет на оценку подтверждения, но не перемещает цену. Новые уровни публикуются только при часовом обновлении."
         )
 
         val content = TextView(this).apply {
