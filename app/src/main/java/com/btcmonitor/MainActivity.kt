@@ -2895,7 +2895,6 @@ class MainActivity : Activity() {
             }
             // Если источник не дал отдельный период, берём следующий реальный уровень,
             // но никогда не дублируем уже выбранную цену.
-            ordered.forEach { if (chosen.size < 3 && chosen.none { abs(it.value - it.value) < 0.000001 }) { /* no-op */ } }
             for (candidate in ordered) {
                 if (chosen.size >= 3) break
                 if (chosen.none { abs(it.value - candidate.value) < 0.000001 }) chosen.add(candidate)
