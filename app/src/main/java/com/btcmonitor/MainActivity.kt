@@ -2848,7 +2848,7 @@ class MainActivity : Activity() {
                                 fullSwingPriceLevels = parsed
                                 fullSwingUpdatedAt = parsed.updatedAt.ifBlank { "—" }
                                 fullSwingStatus = if (hasAnyPriceLevel(parsed))
-                                    "FullSwing: дневные/недельные уровни получены"
+                                    "FullSwing: дневные/недельные/месячные уровни получены"
                                 else "FullSwing: свежие уровни не распознаны"
                                 lastFullSwingFetchAt = System.currentTimeMillis()
                                 rebuildExternalPriceLevels()
@@ -2916,7 +2916,7 @@ class MainActivity : Activity() {
         resistances.forEachIndexed { i, c -> add("R" + (i + 1), c) }
         return PriceLevels(s1=supports.getOrNull(0)?.value,s2=supports.getOrNull(1)?.value,s3=supports.getOrNull(2)?.value,
             r1=resistances.getOrNull(0)?.value,r2=resistances.getOrNull(1)?.value,r3=resistances.getOrNull(2)?.value,
-            evidence=evidence,updatedAt=updatedAt,sourceDiagnostics="FullSwing: актуальные дневные/недельные Pivot Points")
+            evidence=evidence,updatedAt=updatedAt,sourceDiagnostics="FullSwing: актуальные дневные/недельные/месячные Pivot Points")
     }
 
     private fun rebuildExternalPriceLevels() {
