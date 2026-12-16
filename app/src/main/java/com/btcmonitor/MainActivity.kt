@@ -31,6 +31,8 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.GestureDetector
 import android.view.View
+import android.view.animation.AlphaAnimation
+import android.view.animation.Animation
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -73,6 +75,10 @@ class MainActivity : Activity() {
     private lateinit var settingsPanel: LinearLayout
     private lateinit var actionPanel: LinearLayout
     private lateinit var chartView: CandleChartView
+    private var confirmationLampView: TextView? = null
+    private var confirmationLampMode = -1
+    private var confirmationStatusText = "Ожидание закрытых часовых свечей"
+    private var upsideConfirmation: UpsideConfirmation? = null
     private lateinit var coinIcon: TextView
     private lateinit var titleView: TextView
     private lateinit var selectedPairView: TextView
@@ -584,12 +590,26 @@ class MainActivity : Activity() {
             setBackgroundColor(black)
             setPadding(0, 0, 0, dp(2))
         }
-        // Кнопка источников над таблицей.
+        // Индикатор закрепления и диагностика находятся между графиком и таблицей.
         val sourceInfoRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER
         }
-        sourceInfoRow.addView(View(this), LinearLayout.LayoutParams(0, dp(26), 1f))
+        val confirmationLamp = TextView(this).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(135, 135, 135))
+                setStroke(dp(1), Color.rgb(90, 90, 90))
+            }
+            contentDescription = "Нет подтверждённого сигнала роста"
+            isFocusable = true
+            isClickable = true
+            setOnClickListener { showLevelSourcesDialog() }
+        }
+        confirmationLampView = confirmationLamp
+        sourceInfoRow.addView(confirmationLamp, LinearLayout.LayoutParams(dp(34), dp(34)))
+        sourceInfoRow.addView(View(this), LinearLayout.LayoutParams(dp(8), dp(1)))
         val sourceInfoButton = TextView(this).apply {
             text = "i"
             textSize = 13f
@@ -607,9 +627,6 @@ class MainActivity : Activity() {
             setOnClickListener { showLevelSourcesDialog() }
         }
         sourceInfoRow.addView(sourceInfoButton, LinearLayout.LayoutParams(dp(24), dp(24)))
-        // Сжатые строки освобождают место; весь выигрыш добавлен над R1.
-        // Нижняя граница панели остаётся прежней, поэтому S3 не сдвигается.
-        levelsPanel.addView(sourceInfoRow, LinearLayout.LayoutParams(-1, dp(26)))
 
         fun makeLevelRow(
             name: String,
@@ -765,10 +782,10 @@ class MainActivity : Activity() {
         )
 
         root.addView(
-            View(this),
+            sourceInfoRow,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(0)
+                dp(34)
             )
         )
 
@@ -776,7 +793,7 @@ class MainActivity : Activity() {
             levelsPanel,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(310)
+                dp(276)
             )
         )
 
@@ -835,6 +852,7 @@ class MainActivity : Activity() {
 
         handler.postDelayed(chartRefreshTask, 60_000)
         handler.postDelayed(liveCandleTask, 2_000)
+        handler.postDelayed(confirmationCheckTask, 5_000)
     }
 
     private fun closeActionPanel() {
@@ -1852,6 +1870,132 @@ class MainActivity : Activity() {
             }
         }
         return MethodConfirmation(matches, details.joinToString("; "))
+    }
+
+    private data class UpsideConfirmation(
+        val level: Double,
+        val levelName: String,
+        val source: String,
+        val signalTime: Long
+    )
+
+    private fun setConfirmationLamp(mode: Int, status: String) {
+        confirmationStatusText = status
+        val lamp = confirmationLampView ?: return
+        if (confirmationLampMode == mode) {
+            lamp.contentDescription = status
+            return
+        }
+        confirmationLampMode = mode
+        lamp.clearAnimation()
+        val color = if (mode == 0) Color.rgb(135, 135, 135) else Color.rgb(0, 235, 90)
+        lamp.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+            setStroke(dp(1), if (mode == 0) Color.rgb(90, 90, 90) else Color.rgb(0, 150, 55))
+        }
+        lamp.contentDescription = status
+        if (mode == 1) {
+            lamp.startAnimation(AlphaAnimation(0.25f, 1f).apply {
+                duration = 650
+                repeatMode = Animation.REVERSE
+                repeatCount = Animation.INFINITE
+            })
+        }
+    }
+
+    // 1H обнаруживает подтверждённый пробой/отскок, 4H подтверждает устойчивость.
+    // В расчёт попадают только полностью закрытые свечи Binance.
+    private fun evaluateUpsideConfirmation() {
+        if (selectedSymbol != "BTCUSDT") {
+            upsideConfirmation = null
+            setConfirmationLamp(0, "Сигнал доступен только для BTC/USDT")
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val oneHour = timeframeCandles["1h"]
+            ?.filter { it.time + 3_600_000L <= now }
+            ?.sortedBy { it.time } ?: emptyList()
+        val fourHour = timeframeCandles["4h"]
+            ?.filter { it.time + 14_400_000L <= now }
+            ?.sortedBy { it.time } ?: emptyList()
+
+        if (oneHour.size < 3 || fourHour.size < 2) {
+            setConfirmationLamp(0, "Ожидание достаточной истории закрытых свечей 1H и 4H")
+            return
+        }
+
+        val a = oneHour[oneHour.lastIndex - 2]
+        val b = oneHour[oneHour.lastIndex - 1]
+        val last = oneHour.last()
+        val levels = activePriceLevels
+        var active = upsideConfirmation
+
+        // Сигнал сохраняется, пока закрытые часовые свечи удерживаются выше уровня.
+        if (active != null && last.close < active.level) {
+            active = null
+            upsideConfirmation = null
+        }
+
+        if (active == null) {
+            val resistances = listOf("R1" to levels.r1, "R2" to levels.r2, "R3" to levels.r3)
+                .filter { it.second != null }.map { it.first to it.second!! }
+            val supports = listOf("S1" to levels.s1, "S2" to levels.s2, "S3" to levels.s3)
+                .filter { it.second != null }.map { it.first to it.second!! }
+
+            // Пробой: час закрывается над сопротивлением, следующая свеча удерживает уровень.
+            val breakout = resistances.firstOrNull { (_, level) ->
+                a.close <= level && b.close > level &&
+                    last.close > level && last.low >= level * 0.997 &&
+                    last.close > last.open
+            }
+            if (breakout != null) {
+                active = UpsideConfirmation(breakout.second, breakout.first, "Пробой сопротивления", last.time)
+            } else {
+                // Отскок: тест поддержки, закрытие над ней и последующее удержание с ростом.
+                val bounce = supports.firstOrNull { (_, level) ->
+                    b.low <= level * 1.003 && b.close > level &&
+                        last.low >= level * 0.997 && last.close > level &&
+                        last.close > b.close && last.close > last.open
+                }
+                if (bounce != null) {
+                    active = UpsideConfirmation(bounce.second, bounce.first, "Отскок от поддержки", last.time)
+                }
+            }
+            upsideConfirmation = active
+        }
+
+        if (active == null) {
+            setConfirmationLamp(0, "Нет подтверждённого часового пробоя или отскока от поддержки")
+            return
+        }
+
+        val previous4h = fourHour[fourHour.lastIndex - 1]
+        val last4h = fourHour.last()
+        val fourHourBullish = last4h.close > last4h.open &&
+            last4h.close > previous4h.close &&
+            last4h.close > active.level
+        val base = "${active.source} ${active.levelName} (${formatPrice(active.level)}); 1H закрепление подтверждено"
+        if (fourHourBullish) {
+            setConfirmationLamp(2, "$base. 4H подтверждает рост")
+        } else {
+            val conflict = last4h.close < last4h.open && last4h.close < previous4h.close
+            setConfirmationLamp(1, if (conflict) {
+                "$base, но 4H пока против роста"
+            } else {
+                "$base, 4H ещё не подтвердил рост"
+            })
+        }
+    }
+
+    private val confirmationCheckTask = object : Runnable {
+        override fun run() {
+            if (!destroyed) {
+                evaluateUpsideConfirmation()
+                handler.postDelayed(this, 15_000L)
+            }
+        }
     }
 
     private fun fetchCandles() {
@@ -3114,6 +3258,7 @@ class MainActivity : Activity() {
         builder.append("Состояние: ").append(coinLoreStatus).append("\n")
         builder.append("Биржи стаканов: ").append(liquidityVenueDiagnostics).append("\n")
         builder.append("История свечей: Binance + ").append(crossExchangeStatus).append("\n")
+        builder.append("Сигнал закрепления 1H/4H: ").append(confirmationStatusText).append("\n")
         builder.append("Методы подтверждения: Full Swing (свинги 2+2), Classic Pivot Points (по предыдущим закрытым дневным/недельным свечам).\n\n")
 
         names.forEach { name ->
