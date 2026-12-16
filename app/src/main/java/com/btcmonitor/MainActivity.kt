@@ -2344,10 +2344,13 @@ class MainActivity : Activity() {
                                 }.map { it.value }
                             if (freshChanges.isNotEmpty()) {
                                 latestLiquidityOiChangePct = freshChanges.average()
+                                latestLiquidityOiAt = now
+                            } else {
+                                latestLiquidityOiChangePct = 0.0
+                                latestLiquidityOiAt = 0L
                             }
                         }
                         latestLiquidityOiByVenue[venue] = base
-                        latestLiquidityOiAt = now
                     }
                 }
                 "tape" -> {
