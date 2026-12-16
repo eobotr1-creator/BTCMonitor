@@ -207,6 +207,12 @@ class MainActivity : Activity() {
     @Volatile private var coinLoreFetchInProgress = false
     @Volatile private var coinLoreStatus = "Ожидание внешней аналитики CoinLore"
     @Volatile private var coinLoreUpdatedAt = "—"
+    @Volatile private var fullSwingFetchInProgress = false
+    @Volatile private var lastFullSwingFetchAt = 0L
+    @Volatile private var fullSwingStatus = "Ожидание FullSwing AI"
+    @Volatile private var fullSwingUpdatedAt = "—"
+    @Volatile private var coinLorePriceLevels = PriceLevels()
+    @Volatile private var fullSwingPriceLevels = PriceLevels()
     private val crossExchangeCandles = ConcurrentHashMap<String, ConcurrentHashMap<String, List<Candle>>>()
     @Volatile private var crossExchangeStatus = "Ожидание Bybit и OKX"
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
@@ -846,6 +852,7 @@ class MainActivity : Activity() {
         fetchLatestPrice()
         fetchCandles()
         fetchCoinLoreLevels(force = true)
+        fetchFullSwingLevels(force = true)
         connectToBinance()
 
         handler.postDelayed(chartRefreshTask, 60_000)
@@ -1501,7 +1508,10 @@ class MainActivity : Activity() {
             showSupportResistance(activePriceLevels)
         }
         externalPriceLevels = PriceLevels()
+        coinLorePriceLevels = PriceLevels()
+        fullSwingPriceLevels = PriceLevels()
         lastCoinLoreFetchAt = 0L
+        lastFullSwingFetchAt = 0L
         latestBidBands = emptyList()
         latestAskBands = emptyList()
         latestLiquidityUpdateAt = 0L
@@ -1512,6 +1522,7 @@ class MainActivity : Activity() {
         fetchLatestPrice()
         fetchCandles()
         fetchCoinLoreLevels(force = true)
+        fetchFullSwingLevels(force = true)
         startLiquidityEngineIfNeeded()
         connectToBinance()
     }
@@ -1521,6 +1532,7 @@ class MainActivity : Activity() {
             if (!destroyed) {
                 fetchCandles()
                 fetchCoinLoreLevels()
+                fetchFullSwingLevels()
                 handler.postDelayed(this, 60_000)
             }
         }
@@ -2571,12 +2583,8 @@ class MainActivity : Activity() {
                                     else -> "CoinLore: свежие уровни не найдены"
                                 }
                                 lastCoinLoreFetchAt = System.currentTimeMillis()
-                                externalPriceLevels = parsed
-                                dataExecutor.execute {
-                                    if (!destroyed && selectedSymbol == "BTCUSDT") {
-                                        applyExternalLevelConfirmations()
-                                    }
-                                }
+                                coinLorePriceLevels = parsed
+                                rebuildExternalPriceLevels()
                             }
                         }
                     }
@@ -2598,6 +2606,7 @@ class MainActivity : Activity() {
             .trim()
         val patterns = listOf(
             "MMMM d, yyyy h:mm a", "MMM d, yyyy h:mm a",
+            "d MMMM yyyy", "d MMM yyyy",
             "MMMM d, yyyy HH:mm", "MMM d, yyyy HH:mm",
             "MMMM d, yyyy", "MMM d, yyyy",
             "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm"
@@ -2794,6 +2803,151 @@ class MainActivity : Activity() {
             updatedAt = updatedAt,
             sourceDiagnostics = frameDiagnostics.joinToString("\n")
         )
+    }
+
+
+    private fun fetchFullSwingLevels(force: Boolean = false) {
+        if (destroyed || selectedSymbol != "BTCUSDT") return
+        val now = System.currentTimeMillis()
+        if (fullSwingFetchInProgress || (!force && now - lastFullSwingFetchAt < 60L * 60L * 1000L)) return
+        fullSwingFetchInProgress = true
+        val request = Request.Builder().url("https://www.fullswing.ai/levels/bitcoin")
+            .header("User-Agent", "BTCMonitor/2.3 (Android)").build()
+        client.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: java.io.IOException) {
+                fullSwingFetchInProgress = false
+                fullSwingStatus = "FullSwing недоступен: " + (e.message ?: "ошибка сети")
+                lastFullSwingFetchAt = System.currentTimeMillis()
+                rebuildExternalPriceLevels()
+            }
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    response.use {
+                        if (!it.isSuccessful) {
+                            fullSwingStatus = "FullSwing: HTTP " + it.code
+                            lastFullSwingFetchAt = System.currentTimeMillis()
+                            rebuildExternalPriceLevels()
+                            return
+                        }
+                        val html = it.body?.string() ?: return
+                        val normalized = html.replace(Regex("(?i)</t[dh]>"), " ")
+                            .replace(Regex("(?i)</tr>"), " ").replace(Regex("(?i)</h[1-6]>"), " ")
+                        @Suppress("DEPRECATION")
+                        val pageText = (if (Build.VERSION.SDK_INT >= 24)
+                            Html.fromHtml(normalized, Html.FROM_HTML_MODE_LEGACY)
+                        else Html.fromHtml(normalized)).toString().replace(Regex("\\s+"), " ")
+                        val parsed = parseFullSwingLevels(pageText, currentPrice)
+                        handler.post {
+                            if (!destroyed && selectedSymbol == "BTCUSDT") {
+                                fullSwingPriceLevels = parsed
+                                fullSwingUpdatedAt = parsed.updatedAt.ifBlank { "—" }
+                                fullSwingStatus = if (hasAnyPriceLevel(parsed))
+                                    "FullSwing: дневные/недельные уровни получены"
+                                else "FullSwing: свежие уровни не распознаны"
+                                lastFullSwingFetchAt = System.currentTimeMillis()
+                                rebuildExternalPriceLevels()
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    fullSwingStatus = "Ошибка чтения FullSwing: " + (e.message ?: "неизвестная ошибка")
+                    lastFullSwingFetchAt = System.currentTimeMillis()
+                    rebuildExternalPriceLevels()
+                } finally { fullSwingFetchInProgress = false }
+            }
+        })
+    }
+
+    private fun parseFullSwingLevels(pageText: String, price: Double): PriceLevels {
+        if (price <= 0.0) return PriceLevels()
+        val dateMatch = Regex("""Updated\\s+(\\d{1,2}\\s+[A-Za-z]+\\s+\\d{4})""", RegexOption.IGNORE_CASE).find(pageText)
+        val updatedAt = dateMatch?.groupValues?.get(1) ?: ""
+        val timestamp = updatedAt.takeIf { it.isNotBlank() }?.let { parseCoinLoreTimestamp(it) }
+        val now = System.currentTimeMillis()
+        if (timestamp == null || timestamp > now + 15L * 60_000L || now - timestamp > 48L * 60L * 60L * 1000L)
+            return PriceLevels(updatedAt = updatedAt, sourceDiagnostics = "FullSwing: дата отсутствует/устарела — исключён")
+        data class Candidate(val value: Double, val frame: String, val label: String)
+        val candidates = mutableListOf<Candidate>()
+        val row = Regex("""(Daily|Weekly) from \\d{4}-\\d{2}-\\d{2}\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)""", RegexOption.IGNORE_CASE)
+        row.findAll(pageText).forEach { m ->
+            val labels = listOf("S2", "S1", "Pivot", "R1", "R2")
+            for (i in 0..4) {
+                val value = m.groupValues[i + 2].replace(",", "").toDoubleOrNull() ?: continue
+                if (value > 0.0 && value.isFinite() && value != price)
+                    candidates.add(Candidate(value, m.groupValues[1], labels[i]))
+            }
+        }
+        val supports = candidates.filter { it.value < price }.sortedByDescending { it.value }.take(3)
+        val resistances = candidates.filter { it.value > price }.sortedBy { it.value }.take(3)
+        val evidence = mutableMapOf<String, LevelEvidence>()
+        fun add(name: String, c: Candidate) {
+            evidence[name] = LevelEvidence(
+                sources = listOf("FullSwing AI"),
+                details = c.frame + " " + c.label + ": " + formatPrice(c.value) + "; закрытые свечи источника.",
+                strength = if (c.frame == "Weekly") "Strong" else "Medium",
+                updatedAt = updatedAt
+            )
+        }
+        supports.forEachIndexed { i, c -> add("S" + (i + 1), c) }
+        resistances.forEachIndexed { i, c -> add("R" + (i + 1), c) }
+        return PriceLevels(s1=supports.getOrNull(0)?.value,s2=supports.getOrNull(1)?.value,s3=supports.getOrNull(2)?.value,
+            r1=resistances.getOrNull(0)?.value,r2=resistances.getOrNull(1)?.value,r3=resistances.getOrNull(2)?.value,
+            evidence=evidence,updatedAt=updatedAt,sourceDiagnostics="FullSwing: актуальные дневные/недельные Pivot Points")
+    }
+
+    private fun rebuildExternalPriceLevels() {
+        if (selectedSymbol != "BTCUSDT" || currentPrice <= 0.0) return
+        val price = currentPrice
+        data class Candidate(val value: Double,val low: Double?,val high: Double?,val evidence: LevelEvidence,val source: String)
+        val supports = mutableListOf<Candidate>()
+        val resistances = mutableListOf<Candidate>()
+        fun collect(p: PriceLevels, source: String) {
+            listOf(Triple("S1",p.s1,p.s1Low to p.s1High),Triple("S2",p.s2,p.s2Low to p.s2High),
+                Triple("S3",p.s3,p.s3Low to p.s3High),Triple("R1",p.r1,p.r1Low to p.r1High),
+                Triple("R2",p.r2,p.r2Low to p.r2High),Triple("R3",p.r3,p.r3Low to p.r3High)).forEach { (name,v,bounds) ->
+                if (v == null || !v.isFinite() || v <= 0.0 || v == price) return@forEach
+                val ev = p.evidence[name] ?: LevelEvidence(sources=listOf(source),details=source+" "+name+" "+formatPrice(v),strength="Medium",updatedAt=p.updatedAt)
+                val c = Candidate(v,bounds.first,bounds.second,ev,source)
+                if (v < price) supports.add(c) else resistances.add(c)
+            }
+        }
+        collect(coinLorePriceLevels,"CoinLore"); collect(fullSwingPriceLevels,"FullSwing AI")
+        data class Cluster(val items: MutableList<Candidate>) {
+            val value: Double get() {
+                val w=items.map { (when(it.evidence.strength){"Strong"->2.0;"Medium"->1.4;else->1.0}) * if(it.source=="FullSwing AI") 1.2 else 1.0 }
+                return items.mapIndexed { i,c -> c.value*w[i] }.sum()/w.sum().coerceAtLeast(0.001)
+            }
+            val low: Double get()=(items.mapNotNull{it.low}+items.map{it.value}).minOrNull()!!
+            val high: Double get()=(items.mapNotNull{it.high}+items.map{it.value}).maxOrNull()!!
+            val evidence: LevelEvidence get() {
+                val src=items.flatMap{it.evidence.sources}.distinct()
+                return LevelEvidence(sources=src,details=items.joinToString("\\n"){it.evidence.details},
+                    strength=if(src.size>=2||items.any{it.evidence.strength=="Strong"})"Strong" else items.first().evidence.strength,
+                    touches=items.sumOf{it.evidence.touches}.coerceAtMost(30),
+                    updatedAt=items.map{it.evidence.updatedAt}.filter{it.isNotBlank()}.distinct().joinToString("; "))
+            }
+        }
+        fun makeClusters(input:List<Candidate>,descending:Boolean):List<Cluster>{
+            val sorted=if(descending)input.sortedByDescending{it.value}else input.sortedBy{it.value}
+            val out=mutableListOf<Cluster>()
+            sorted.forEach { c ->
+                val last=out.lastOrNull()
+                if(last!=null && abs(c.value-last.value)/last.value.coerceAtLeast(1.0)<=0.0025) last.items.add(c)
+                else out.add(Cluster(mutableListOf(c)))
+            }
+            return out
+        }
+        val s=makeClusters(supports,true).take(3); val r=makeClusters(resistances,false).take(3)
+        val v=mutableMapOf<String,Double?>(); val lo=mutableMapOf<String,Double?>(); val hi=mutableMapOf<String,Double?>()
+        val ev=mutableMapOf<String,LevelEvidence>()
+        fun put(n:String,c:Cluster?){if(c!=null){v[n]=c.value;lo[n]=c.low;hi[n]=c.high;ev[n]=c.evidence}}
+        s.forEachIndexed{i,c->put("S"+(i+1),c)};r.forEachIndexed{i,c->put("R"+(i+1),c)}
+        externalPriceLevels=PriceLevels(s1=v["S1"],s2=v["S2"],s3=v["S3"],r1=v["R1"],r2=v["R2"],r3=v["R3"],
+            s1Low=lo["S1"],s1High=hi["S1"],s2Low=lo["S2"],s2High=hi["S2"],s3Low=lo["S3"],s3High=hi["S3"],
+            r1Low=lo["R1"],r1High=hi["R1"],r2Low=lo["R2"],r2High=hi["R2"],r3Low=lo["R3"],r3High=hi["R3"],
+            evidence=ev,updatedAt=listOf(coinLorePriceLevels.updatedAt,fullSwingPriceLevels.updatedAt).filter{it.isNotBlank()}.distinct().joinToString(" / "),
+            sourceDiagnostics=listOf(coinLorePriceLevels.sourceDiagnostics,fullSwingPriceLevels.sourceDiagnostics).filter{it.isNotBlank()}.joinToString("\\n"))
+        dataExecutor.execute { if(!destroyed&&selectedSymbol=="BTCUSDT") applyExternalLevelConfirmations() }
     }
 
     /**
