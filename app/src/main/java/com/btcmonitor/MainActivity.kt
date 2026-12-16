@@ -2837,7 +2837,10 @@ class MainActivity : Activity() {
                         val pageText = (if (Build.VERSION.SDK_INT >= 24)
                             Html.fromHtml(normalized, Html.FROM_HTML_MODE_LEGACY)
                         else Html.fromHtml(normalized)).toString().replace(Regex("\\s+"), " ")
-                        val parsed = parseFullSwingLevels(pageText, currentPrice)
+                        val fullSwingReferencePrice = currentPrice.takeIf { it > 0.0 } ?: 
+                            Regex("Price at update\\s*\\$([0-9,]+)", RegexOption.IGNORE_CASE)
+                                .find(pageText)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
+                        val parsed = parseFullSwingLevels(pageText, fullSwingReferencePrice)
                         fullSwingPriceLevels = parsed
                         handler.post {
                             if (!destroyed && selectedSymbol == "BTCUSDT") {
