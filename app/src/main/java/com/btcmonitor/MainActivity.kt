@@ -2877,7 +2877,7 @@ class MainActivity : Activity() {
             return PriceLevels(updatedAt = updatedAt, sourceDiagnostics = "FullSwing: дата отсутствует/устарела — исключён")
         data class Candidate(val value: Double, val frame: String, val label: String)
         val candidates = mutableListOf<Candidate>()
-        val row = Regex("(Daily|Weekly) from \\d{4}-\\d{2}-\\d{2}\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)(?:[+-]?[0-9.]+%)?\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)", RegexOption.IGNORE_CASE)
+        val row = Regex("((?:Daily|Weekly) from \\d{4}-\\d{2}-\\d{2}|Monthly from \\d{4}-\\d{2})\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)(?:[+-]?[0-9.]+%)?\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)", RegexOption.IGNORE_CASE)
         row.findAll(pageText).forEach { m ->
             val labels = listOf("S2", "S1", "Pivot", "R1", "R2")
             for (i in 0..4) {
@@ -2886,14 +2886,30 @@ class MainActivity : Activity() {
                     candidates.add(Candidate(value, m.groupValues[1], labels[i]))
             }
         }
-        val supports = candidates.filter { it.value < price }.sortedByDescending { it.value }.take(3)
-        val resistances = candidates.filter { it.value > price }.sortedBy { it.value }.take(3)
+        fun selectPeriodTiers(input: List<Candidate>, support: Boolean): List<Candidate> {
+            val ordered = if (support) input.sortedByDescending { it.value } else input.sortedBy { it.value }
+            val chosen = mutableListOf<Candidate>()
+            for (period in listOf("Daily", "Weekly", "Monthly")) {
+                val next = ordered.firstOrNull { it !in chosen && it.frame.startsWith(period, ignoreCase = true) }
+                if (next != null) chosen.add(next)
+            }
+            // Если источник не дал отдельный период, берём следующий реальный уровень,
+            // но никогда не дублируем уже выбранную цену.
+            ordered.forEach { if (chosen.size < 3 && chosen.none { abs(it.value - it.value) < 0.000001 }) { /* no-op */ } }
+            for (candidate in ordered) {
+                if (chosen.size >= 3) break
+                if (chosen.none { abs(it.value - candidate.value) < 0.000001 }) chosen.add(candidate)
+            }
+            return chosen.take(3)
+        }
+        val supports = selectPeriodTiers(candidates.filter { it.value < price }, true)
+        val resistances = selectPeriodTiers(candidates.filter { it.value > price }, false)
         val evidence = mutableMapOf<String, LevelEvidence>()
         fun add(name: String, c: Candidate) {
             evidence[name] = LevelEvidence(
                 sources = listOf("FullSwing AI"),
                 details = c.frame + " " + c.label + ": " + formatPrice(c.value) + "; закрытые свечи источника.",
-                strength = if (c.frame == "Weekly") "Strong" else "Medium",
+                strength = if (c.frame.startsWith("Weekly", true) || c.frame.startsWith("Monthly", true)) "Strong" else "Medium",
                 updatedAt = updatedAt
             )
         }
@@ -2923,6 +2939,15 @@ class MainActivity : Activity() {
         }
         collect(coinLorePriceLevels,"CoinLore"); collect(fullSwingPriceLevels,"FullSwing AI")
         data class Cluster(val items: MutableList<Candidate>) {
+            val timeframeTier: Int get() {
+                val details = items.joinToString(" ") { it.evidence.details }.lowercase()
+                return when {
+                    details.contains("monthly") -> 4
+                    details.contains("weekly") -> 3
+                    details.contains("daily") -> 2
+                    else -> 1
+                }
+            }
             val value: Double get() {
                 val w=items.map { (when(it.evidence.strength){"Strong"->2.0;"Medium"->1.4;else->1.0}) * if(it.source=="FullSwing AI") 1.2 else 1.0 }
                 return items.mapIndexed { i,c -> c.value*w[i] }.sum()/w.sum().coerceAtLeast(0.001)
@@ -2947,7 +2972,24 @@ class MainActivity : Activity() {
             }
             return out
         }
-        val s=makeClusters(supports,true).take(3); val r=makeClusters(resistances,false).take(3)
+        fun chooseDepthTiers(input: List<Cluster>, descending: Boolean): List<Cluster> {
+            val ordered = if (descending) input.sortedByDescending { it.value } else input.sortedBy { it.value }
+            val remaining = ordered.toMutableList()
+            val chosen = mutableListOf<Cluster>()
+            if (remaining.isNotEmpty()) chosen.add(remaining.removeAt(0))
+            while (chosen.size < 3 && remaining.isNotEmpty()) {
+                val previousTier = chosen.last().timeframeTier
+                val next = remaining.firstOrNull { it.timeframeTier > previousTier }
+                    ?: remaining.firstOrNull()
+                if (next != null) {
+                    chosen.add(next)
+                    remaining.remove(next)
+                }
+            }
+            return chosen
+        }
+        val s=chooseDepthTiers(makeClusters(supports,true),true)
+        val r=chooseDepthTiers(makeClusters(resistances,false),false)
         val v=mutableMapOf<String,Double?>(); val lo=mutableMapOf<String,Double?>(); val hi=mutableMapOf<String,Double?>()
         val ev=mutableMapOf<String,LevelEvidence>()
         fun put(n:String,c:Cluster?){if(c!=null){v[n]=c.value;lo[n]=c.low;hi[n]=c.high;ev[n]=c.evidence}}
