@@ -3618,7 +3618,8 @@ class MainActivity : Activity() {
             var consecutive = 0
             var broke = false
             for (candle in history) {
-                if (candle.time <= startAt || candle.time > targetAt + intervalMs) continue
+                // Учитываем только свечи, которые полностью закрылись внутри горизонта.
+                if (candle.time <= startAt || candle.time + intervalMs > targetAt) continue
                 val beyond = if (support) candle.close <= boundary else candle.close >= boundary
                 consecutive = if (beyond) consecutive + 1 else 0
                 if (consecutive >= 2) { broke = true; break }
