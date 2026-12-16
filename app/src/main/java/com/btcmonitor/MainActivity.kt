@@ -220,11 +220,14 @@ class MainActivity : Activity() {
     @Volatile private var crossExchangeStatus = "Ожидание Bybit и OKX"
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
     private val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
-    private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа")
-    // Каждый горизонт использует собственный набор свечей Binance:
-    // 1m -> 15m; 5m -> 1h; 15m -> 4h; 1h -> 24h.
-    private val forecastTimeframes = listOf("1m", "5m", "15m", "1h")
-    private val forecastBarsAhead = listOf(15, 12, 16, 24)
+    private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа", "48 часов")
+    // Отдельный таймфрейм и горизонт для каждого прогноза.
+    private val forecastTimeframes = listOf("1m", "5m", "15m", "1h", "1h")
+    private val forecastBarsAhead = listOf(15, 12, 16, 24, 48)
+    private val forecastHorizonMillis = listOf(
+        15L * 60_000L, 60L * 60_000L, 4L * 60L * 60_000L,
+        24L * 60L * 60_000L, 48L * 60L * 60_000L
+    )
 
     private val green = Color.rgb(0, 235, 90)
     private val red = Color.rgb(255, 35, 45)
@@ -1705,8 +1708,8 @@ class MainActivity : Activity() {
 
     private fun fetchCrossExchangeCandles(symbol: String) {
         val feeds = listOf(
-            Triple("Bybit", "https://api.bybit.com/v5/market/kline?category=spot&symbol=$symbol&interval=", listOf("60", "240", "D", "W")),
-            Triple("OKX", "https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT&bar=", listOf("1H", "4H", "1D", "1W"))
+            Triple("Bybit", "https://api.bybit.com/v5/market/kline?category=spot&symbol=$symbol&interval=", listOf("1", "5", "15", "60")),
+            Triple("OKX", "https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT&bar=", listOf("1m", "5m", "15m", "1H"))
         )
         val total = feeds.sumOf { it.third.size }
         val failed = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1750,10 +1753,11 @@ class MainActivity : Activity() {
                                 }
                                 if (loaded.size >= 20) {
                                     val frame = when (interval) {
+                                        "1", "1m" -> "1m"
+                                        "5", "5m" -> "5m"
+                                        "15", "15m" -> "15m"
                                         "60", "1H" -> "1h"
-                                        "240", "4H" -> "4h"
-                                        "D", "1D" -> "1d"
-                                        else -> "1w"
+                                        else -> return
                                     }
                                     handler.post {
                                         if (!destroyed && selectedSymbol == symbol) {
@@ -3212,27 +3216,46 @@ class MainActivity : Activity() {
         val history = timeframeCandles[timeframe]?.toList() ?: return null
         if (history.size <= barsAhead + 30) return null
 
-        var upMoves = 0
-        var validMoves = 0
-        val sampleStart = (history.size - 240 - barsAhead).coerceAtLeast(0)
-        for (i in sampleStart until history.size - barsAhead) {
-            val from = history[i].close
-            val to = history[i + barsAhead].close
-            if (from <= 0.0 || to <= 0.0) continue
-            if (to > from) upMoves++
-            validMoves++
+        // Неперекрывающиеся исторические окна уменьшают зависимость выборки.
+        fun historicalRate(data: List<Candle>): Pair<Double, Int>? {
+            if (data.size <= barsAhead + 5) return null
+            val start = (data.size - 960 - barsAhead).coerceAtLeast(0)
+            var up = 0
+            var valid = 0
+            var i = start
+            while (i < data.size - barsAhead) {
+                val from = data[i].close
+                val to = data[i + barsAhead].close
+                if (from > 0.0 && to > 0.0) {
+                    if (to > from) up++
+                    valid++
+                }
+                i += barsAhead
+            }
+            return if (valid >= 5) (up.toDouble() / valid * 100.0) to valid else null
         }
-        if (validMoves < 20) return null
 
-        val historicalUp = upMoves.toDouble() / validMoves * 100.0
-        val sampleConfidence = (validMoves.toDouble() / (validMoves + 80.0)).coerceIn(0.0, 0.75)
-        var probability = 50.0 + (historicalUp - 50.0) * sampleConfidence
+        val binanceRate = historicalRate(history) ?: return null
+        val otherExchangeRates = crossExchangeCandles.values.mapNotNull { venueFrames ->
+            historicalRate(venueFrames[timeframe] ?: emptyList())
+        }
+        val exchangeRate = otherExchangeRates.takeIf { it.isNotEmpty() }
+            ?.map { it.first }?.average()
+        val combinedHistorical = if (exchangeRate != null) {
+            binanceRate.first * 0.60 + exchangeRate * 0.40
+        } else binanceRate.first
+        val combinedSamples = binanceRate.second +
+            otherExchangeRates.sumOf { it.second }.coerceAtMost(binanceRate.second * 2)
+        val sampleConfidence = (combinedSamples.toDouble() /
+            (combinedSamples + 80.0)).coerceIn(0.0, 0.75)
+        var probability = 50.0 + (combinedHistorical - 50.0) * sampleConfidence
 
         val momentumBars = when (horizonIndex) {
             0 -> 5
             1 -> 6
             2 -> 4
-            else -> 3
+            3 -> 3
+            else -> 12
         }
         if (history.size > momentumBars) {
             val reference = history[history.lastIndex - momentumBars].close
@@ -3246,50 +3269,31 @@ class MainActivity : Activity() {
         val now = System.currentTimeMillis()
         if (now - latestLiquidityFlowAt <= 30_000L) {
             val total = latestLiquidityFlowBuyUsd + latestLiquidityFlowSellUsd
-            if (total > 0.0) {
-                probability += ((latestLiquidityFlowBuyUsd - latestLiquidityFlowSellUsd) / total)
-                    .coerceIn(-1.0, 1.0) * 6.0
-            }
+            if (total > 0.0) probability += ((latestLiquidityFlowBuyUsd - latestLiquidityFlowSellUsd) / total).coerceIn(-1.0, 1.0) * 6.0
         }
         if (now - latestLiquidityPrintAt <= 15_000L) {
             val total = latestLiquidityPrintBuyUsd + latestLiquidityPrintSellUsd
-            if (total > 0.0) {
-                probability += ((latestLiquidityPrintBuyUsd - latestLiquidityPrintSellUsd) / total)
-                    .coerceIn(-1.0, 1.0) * 5.0
-            }
+            if (total > 0.0) probability += ((latestLiquidityPrintBuyUsd - latestLiquidityPrintSellUsd) / total).coerceIn(-1.0, 1.0) * 5.0
         }
         if (now - latestLiquidityAbsorptionAt <= 30_000L) {
             val total = latestLiquidityAbsorptionBuyUsd + latestLiquidityAbsorptionSellUsd
-            if (total > 0.0) {
-                probability += ((latestLiquidityAbsorptionBuyUsd - latestLiquidityAbsorptionSellUsd) / total)
-                    .coerceIn(-1.0, 1.0) * 3.0
-            }
+            if (total > 0.0) probability += ((latestLiquidityAbsorptionBuyUsd - latestLiquidityAbsorptionSellUsd) / total).coerceIn(-1.0, 1.0) * 3.0
         }
         if (now - latestLiquidityLiquidationAt <= 60_000L) {
             val total = latestLiquidityLiquidationLongUsd + latestLiquidityLiquidationShortUsd
-            if (total > 0.0) {
-                // Ликвидации SHORT обычно сопровождают движение вверх, LONG — вниз.
-                probability += ((latestLiquidityLiquidationShortUsd - latestLiquidityLiquidationLongUsd) / total)
-                    .coerceIn(-1.0, 1.0) * 3.0
-            }
+            if (total > 0.0) probability += ((latestLiquidityLiquidationShortUsd - latestLiquidityLiquidationLongUsd) / total).coerceIn(-1.0, 1.0) * 3.0
         }
         if (now - latestLiquidityOiAt <= 120_000L && abs(latestLiquidityOiChangePct) >= 0.02) {
             val latest = history.last().close
             val reference = history.getOrNull(history.lastIndex - momentumBars)?.close ?: latest
             val priceDirection = if (latest >= reference) 1.0 else -1.0
-            // Рост OI подтверждает текущее движение; падение OI не трактуется как сигнал направления.
-            if (latestLiquidityOiChangePct > 0.0) {
-                probability += priceDirection * min(2.0, latestLiquidityOiChangePct * 0.8)
-            }
+            if (latestLiquidityOiChangePct > 0.0) probability += priceDirection * min(2.0, latestLiquidityOiChangePct * 0.8)
         }
-
         if (now - latestLiquidityUpdateAt <= 30_000L) {
             val bidUsd = latestBidBands.sumOf { it.usd }
             val askUsd = latestAskBands.sumOf { it.usd }
             val total = bidUsd + askUsd
-            if (total > 0.0) {
-                probability += ((bidUsd - askUsd) / total).coerceIn(-1.0, 1.0) * 5.0
-            }
+            if (total > 0.0) probability += ((bidUsd - askUsd) / total).coerceIn(-1.0, 1.0) * 5.0
         }
         return probability.coerceIn(5.0, 95.0)
     }
@@ -3456,12 +3460,120 @@ class MainActivity : Activity() {
         return probability.coerceIn(1.0, 99.0)
     }
 
+    private fun loadForecastLearningRecords(): JSONArray {
+        return try { JSONArray(preferences.getString("forecast_learning_records_v1", "[]") ?: "[]") }
+        catch (_: Exception) { JSONArray() }
+    }
+
+    // Подтверждённый пробой — два последовательных закрытия за границей зоны.
+    // Один прокол тенью свечи не считается успешным пробитием.
+    private fun validateForecastLearningRecords() {
+        if (selectedSymbol != "BTCUSDT") return
+        val records = loadForecastLearningRecords()
+        var changed = false
+        val now = System.currentTimeMillis()
+        for (i in 0 until records.length()) {
+            val record = records.optJSONObject(i) ?: continue
+            if (record.has("outcome") && !record.isNull("outcome")) continue
+            val index = record.optInt("horizonIndex", -1)
+            val timeframe = forecastTimeframes.getOrNull(index) ?: continue
+            val horizonMs = forecastHorizonMillis.getOrNull(index) ?: continue
+            val startAt = record.optLong("createdAt", 0L)
+            val targetAt = startAt + horizonMs
+            if (startAt <= 0L || now < targetAt) continue
+            val history = timeframeCandles[timeframe]?.toList() ?: continue
+            val intervalMs = when (timeframe) {
+                "1m" -> 60_000L
+                "5m" -> 300_000L
+                "15m" -> 900_000L
+                else -> 3_600_000L
+            }
+            if (history.isEmpty() || history.first().time > startAt + intervalMs ||
+                history.last().time < targetAt) continue
+            val support = record.optBoolean("isSupport", false)
+            val boundary = if (support) {
+                record.optDouble("zoneLow", record.optDouble("levelPrice", 0.0)) * 0.9985
+            } else {
+                record.optDouble("zoneHigh", record.optDouble("levelPrice", 0.0)) * 1.0015
+            }
+            if (!boundary.isFinite() || boundary <= 0.0) continue
+            var consecutive = 0
+            var broke = false
+            for (candle in history) {
+                if (candle.time <= startAt || candle.time > targetAt + intervalMs) continue
+                val beyond = if (support) candle.close <= boundary else candle.close >= boundary
+                consecutive = if (beyond) consecutive + 1 else 0
+                if (consecutive >= 2) { broke = true; break }
+            }
+            record.put("outcome", broke)
+            record.put("validatedAt", now)
+            changed = true
+        }
+        if (changed) {
+            val trimmed = JSONArray()
+            val start = (records.length() - 1500).coerceAtLeast(0)
+            for (i in start until records.length()) trimmed.put(records.getJSONObject(i))
+            preferences.edit().putString("forecast_learning_records_v1", trimmed.toString()).apply()
+        }
+    }
+
+    private fun recordForecastForLearning(
+        levelName: String, horizonIndex: Int, levelPrice: Double?, isSupport: Boolean,
+        zoneLow: Double?, zoneHigh: Double?, rawProbability: Double?
+    ) {
+        if (selectedSymbol != "BTCUSDT" || currentPrice <= 0.0 || rawProbability == null) return
+        val horizonMs = forecastHorizonMillis.getOrNull(horizonIndex) ?: return
+        val level = levelPrice?.takeIf { it.isFinite() && it > 0.0 } ?: return
+        val key = "forecast_last_saved_${levelName}_${horizonIndex}"
+        val now = System.currentTimeMillis()
+        val lastSaved = preferences.getLong(key, 0L)
+        if (lastSaved > 0L && now - lastSaved < horizonMs) return
+        val records = loadForecastLearningRecords()
+        records.put(JSONObject().apply {
+            put("createdAt", now)
+            put("horizonIndex", horizonIndex)
+            put("levelName", levelName)
+            put("levelPrice", level)
+            put("isSupport", isSupport)
+            put("zoneLow", zoneLow ?: level)
+            put("zoneHigh", zoneHigh ?: level)
+            put("entryPrice", currentPrice)
+            put("rawProbability", rawProbability.coerceIn(1.0, 99.0))
+        })
+        val trimmed = JSONArray()
+        val start = (records.length() - 1500).coerceAtLeast(0)
+        for (i in start until records.length()) trimmed.put(records.getJSONObject(i))
+        preferences.edit().putString("forecast_learning_records_v1", trimmed.toString())
+            .putLong(key, now).apply()
+    }
+
+    // Автокалибровка включается только после 30 проверенных прогнозов
+    // близкого диапазона для того же горизонта и типа уровня.
+    private fun calibrateForecastProbability(raw: Double, horizonIndex: Int, isSupport: Boolean): Double {
+        val records = loadForecastLearningRecords()
+        val matches = mutableListOf<JSONObject>()
+        for (i in 0 until records.length()) {
+            val r = records.optJSONObject(i) ?: continue
+            if (!r.has("outcome") || r.isNull("outcome")) continue
+            if (r.optInt("horizonIndex", -1) != horizonIndex ||
+                r.optBoolean("isSupport", false) != isSupport) continue
+            val p = r.optDouble("rawProbability", Double.NaN)
+            if (p.isFinite() && abs(p - raw) <= 10.0) matches.add(r)
+        }
+        val sample = matches.takeLast(200)
+        if (sample.size < 30) return raw.coerceIn(1.0, 99.0)
+        val breaks = sample.count { it.optBoolean("outcome", false) }
+        val empirical = (breaks + 5.0) / (sample.size + 10.0) * 100.0
+        return (raw * 0.30 + empirical * 0.70).coerceIn(1.0, 99.0)
+    }
+
     private fun showSupportResistance(
         levels: PriceLevels
     ) {
         if (destroyed || !::s1View.isInitialized) return
         activePriceLevels = levels
         lastProbabilityCalculationAt = System.currentTimeMillis()
+        validateForecastLearningRecords()
 
         setLevelText(s1View, "S1", levels.s1, green, levels.s1Low, levels.s1High)
         setLevelText(s2View, "S2", levels.s2, green, levels.s2Low, levels.s2High)
@@ -3494,14 +3606,20 @@ class MainActivity : Activity() {
                 val probability = calculateDirectionalProbability(
                     levelPrice, support, index, levelStrengths[name], zone.first, zone.second
                 )
+                recordForecastForLearning(
+                    name, index, levelPrice, support, zone.first, zone.second, probability
+                )
+                val displayedProbability = probability?.let {
+                    calibrateForecastProbability(it, index, support)
+                }
                 percentages.getOrNull(index)?.apply {
-                    text = probability?.let { "${it.toInt()}%" } ?: "—"
+                    text = displayedProbability?.let { "${it.toInt()}%" } ?: "—"
                     setTextColor(
-                        if (probability == null) Color.LTGRAY
+                        if (displayedProbability == null) Color.LTGRAY
                         else if (support) red else green
                     )
                 }
-                bars.getOrNull(index)?.setProbability(probability?.toFloat())
+                bars.getOrNull(index)?.setProbability(displayedProbability?.toFloat())
             }
         }
 
