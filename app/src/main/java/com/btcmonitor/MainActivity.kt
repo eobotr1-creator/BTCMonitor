@@ -219,6 +219,8 @@ class MainActivity : Activity() {
     @Volatile private var coinLoreUpdatedAt = "—"
     @Volatile private var lastExternalConfirmationAt = 0L
     private val crossExchangeCandles = ConcurrentHashMap<String, ConcurrentHashMap<String, List<Candle>>>()
+    // Отдельная карта для прогнозов: не участвует в расчёте S/R и подтверждениях уровней.
+    private val forecastExchangeCandles = ConcurrentHashMap<String, ConcurrentHashMap<String, List<Candle>>>()
     @Volatile private var crossExchangeStatus = "Ожидание Bybit и OKX"
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
     private val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
@@ -1602,6 +1604,7 @@ class MainActivity : Activity() {
             levelCandles.clear()
             timeframeCandles.clear()
             crossExchangeCandles.clear()
+            forecastExchangeCandles.clear()
             return
         }
 
@@ -1611,7 +1614,9 @@ class MainActivity : Activity() {
         timeframeCandles.clear()
         levelCandles.clear()
         crossExchangeCandles.clear()
+        forecastExchangeCandles.clear()
         fetchCrossExchangeCandles(symbol)
+        fetchForecastExchangeCandles(symbol)
 
         // Загружаем полный набор историй для единого расчёта рыночной структуры.
         // Ни один конкретный таймфрейм не закреплён за S1/S2/S3 или R1/R2/R3.
@@ -1710,36 +1715,31 @@ class MainActivity : Activity() {
 
     private fun fetchCrossExchangeCandles(symbol: String) {
         val feeds = listOf(
-            Triple("Bybit", "https://api.bybit.com/v5/market/kline?category=spot&symbol=$symbol&interval=", listOf("1", "5", "15", "60")),
-            Triple("OKX", "https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT&bar=", listOf("1m", "5m", "15m", "1H"))
+            Triple("Bybit", "https://api.bybit.com/v5/market/kline?category=spot&symbol=$symbol&interval=", listOf("60", "240", "D", "W")),
+            Triple("OKX", "https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT&bar=", listOf("1H", "4H", "1D", "1W"))
         )
         val total = feeds.sumOf { it.third.size }
         val failed = java.util.concurrent.atomic.AtomicInteger(0)
         val completed = java.util.concurrent.atomic.AtomicInteger(0)
         feeds.forEach { (venue, prefix, intervals) ->
             intervals.forEach { interval ->
-                val url = if (venue == "Bybit") prefix + interval + "&limit=200" else prefix + interval + "&limit=200"
+                val url = prefix + interval + "&limit=200"
                 val request = Request.Builder().url(url).header("User-Agent", "BTCMonitor/2.3").build()
                 client.newCall(request).enqueue(object : Callback {
                     override fun onFailure(call: Call, e: java.io.IOException) {
                         failed.incrementAndGet()
-                        if (completed.incrementAndGet() == total) crossExchangeStatus =
-                            "Bybit/OKX: " + (total - failed.get()) + "/" + total + " наборов"
+                        if (completed.incrementAndGet() == total) {
+                            crossExchangeStatus = "Bybit/OKX: " + (total - failed.get()) + "/$total наборов"
+                        }
                     }
                     override fun onResponse(call: Call, response: Response) {
                         try {
                             response.use {
-                                if (!it.isSuccessful) {
-                                    failed.incrementAndGet()
-                                    return
-                                }
+                                if (!it.isSuccessful) { failed.incrementAndGet(); return }
                                 val root = JSONObject(it.body?.string() ?: return)
                                 val rows = if (venue == "Bybit") root.optJSONObject("result")?.optJSONArray("list")
                                     else root.optJSONArray("data")
-                                if (rows == null) {
-                                    failed.incrementAndGet()
-                                    return
-                                }
+                                if (rows == null) { failed.incrementAndGet(); return }
                                 val loaded = mutableListOf<Candle>()
                                 for (i in 0 until rows.length()) {
                                     val row = rows.optJSONArray(i) ?: continue
@@ -1755,11 +1755,10 @@ class MainActivity : Activity() {
                                 }
                                 if (loaded.size >= 20) {
                                     val frame = when (interval) {
-                                        "1", "1m" -> "1m"
-                                        "5", "5m" -> "5m"
-                                        "15", "15m" -> "15m"
                                         "60", "1H" -> "1h"
-                                        else -> return
+                                        "240", "4H" -> "4h"
+                                        "D", "1D" -> "1d"
+                                        else -> "1w"
                                     }
                                     handler.post {
                                         if (!destroyed && selectedSymbol == symbol) {
@@ -1773,12 +1772,112 @@ class MainActivity : Activity() {
                             failed.incrementAndGet()
                         } finally {
                             if (completed.incrementAndGet() == total) {
-                                crossExchangeStatus = "Bybit/OKX: " + (total - failed.get()) + "/" + total + " наборов"
+                                crossExchangeStatus = "Bybit/OKX: " + (total - failed.get()) + "/$total наборов"
                             }
                         }
                     }
                 })
             }
+        }
+    }
+
+    /**
+     * Отдельные короткие свечи Bybit, OKX и Coinbase используются только
+     * для прогнозных процентов. Они не попадают в карту подтверждений уровней.
+     */
+    private fun fetchForecastExchangeCandles(symbol: String) {
+        if (symbol != "BTCUSDT") return
+        val feeds = listOf(
+            Triple("Bybit", "https://api.bybit.com/v5/market/kline?category=spot&symbol=$symbol&interval=", listOf("1", "5", "15", "60")),
+            Triple("OKX", "https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT&bar=", listOf("1m", "5m", "15m", "1H"))
+        )
+        feeds.forEach { (venue, prefix, intervals) ->
+            intervals.forEach { interval ->
+                val request = Request.Builder().url(prefix + interval + "&limit=200")
+                    .header("User-Agent", "BTCMonitor/2.3").build()
+                client.newCall(request).enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: java.io.IOException) {}
+                    override fun onResponse(call: Call, response: Response) {
+                        response.use {
+                            if (!it.isSuccessful) return
+                            try {
+                                val root = JSONObject(it.body?.string() ?: return)
+                                val rows = if (venue == "Bybit") root.optJSONObject("result")?.optJSONArray("list")
+                                    else root.optJSONArray("data")
+                                if (rows == null) return
+                                val loaded = mutableListOf<Candle>()
+                                for (i in 0 until rows.length()) {
+                                    val row = rows.optJSONArray(i) ?: continue
+                                    if (row.length() < 6) continue
+                                    loaded.add(Candle(
+                                        row.getString(0).toLong(),
+                                        row.getString(1).toDouble(),
+                                        row.getString(2).toDouble(),
+                                        row.getString(3).toDouble(),
+                                        row.getString(4).toDouble(),
+                                        row.getString(5).toDouble()
+                                    ))
+                                }
+                                val frame = when (interval) {
+                                    "1", "1m" -> "1m"
+                                    "5", "5m" -> "5m"
+                                    "15", "15m" -> "15m"
+                                    "60", "1H" -> "1h"
+                                    else -> return
+                                }
+                                if (loaded.size >= 20) {
+                                    handler.post {
+                                        if (!destroyed && selectedSymbol == symbol) {
+                                            forecastExchangeCandles.getOrPut(venue) { ConcurrentHashMap() }[frame] =
+                                                loaded.sortedBy { candle -> candle.time }
+                                        }
+                                    }
+                                }
+                            } catch (_: Exception) {}
+                        }
+                    }
+                })
+            }
+        }
+
+        // Coinbase Exchange API: свечи BTC-USD; направление процентного движения
+        // сопоставимо с BTC-USDT. Эти данные используются только в прогнозе.
+        listOf("60" to "1m", "300" to "5m", "900" to "15m", "3600" to "1h").forEach { (seconds, frame) ->
+            val request = Request.Builder()
+                .url("https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=$seconds")
+                .header("User-Agent", "BTCMonitor/2.3").build()
+            client.newCall(request).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: java.io.IOException) {}
+                override fun onResponse(call: Call, response: Response) {
+                    response.use {
+                        if (!it.isSuccessful) return
+                        try {
+                            val rows = JSONArray(it.body?.string() ?: return)
+                            val loaded = mutableListOf<Candle>()
+                            for (i in 0 until rows.length()) {
+                                val row = rows.optJSONArray(i) ?: continue
+                                if (row.length() < 6) continue
+                                loaded.add(Candle(
+                                    row.getLong(0) * 1000L,
+                                    row.getDouble(3),
+                                    row.getDouble(2),
+                                    row.getDouble(1),
+                                    row.getDouble(4),
+                                    row.getDouble(5)
+                                ))
+                            }
+                            if (loaded.size >= 20) {
+                                handler.post {
+                                    if (!destroyed && selectedSymbol == symbol) {
+                                        forecastExchangeCandles.getOrPut("Coinbase") { ConcurrentHashMap() }[frame] =
+                                            loaded.sortedBy { candle -> candle.time }
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+            })
         }
     }
 
@@ -3246,7 +3345,7 @@ class MainActivity : Activity() {
         }
 
         val binanceRate = historicalRate(history) ?: return null
-        val otherExchangeRates = crossExchangeCandles.values.mapNotNull { venueFrames ->
+        val otherExchangeRates = forecastExchangeCandles.values.mapNotNull { venueFrames ->
             historicalRate(venueFrames[timeframe] ?: emptyList())
         }
         val exchangeRate = otherExchangeRates.takeIf { it.isNotEmpty() }
