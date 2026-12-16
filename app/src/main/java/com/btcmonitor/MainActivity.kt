@@ -3337,7 +3337,17 @@ class MainActivity : Activity() {
         for (i in 0 until journal.length()) {
             val item = journal.optJSONObject(i) ?: continue
             if (item.optBoolean("evaluated", false) || item.optString("symbol") != selectedSymbol) continue
-            if (now < item.optLong("expiryAt", Long.MAX_VALUE)) continue
+            val expiryAt = item.optLong("expiryAt", Long.MAX_VALUE)
+            if (now < expiryAt) continue
+            // If the app was asleep long after the horizon ended, do not score
+            // today's price as though it were the price at the forecast deadline.
+            if (now - expiryAt > 15L * 60_000L) {
+                item.put("evaluated", true)
+                item.put("evaluatedAt", now)
+                item.put("outcomeBreak", JSONObject.NULL)
+                changed = true
+                continue
+            }
             val support = item.optBoolean("support", false)
             val low = item.optDouble("zoneLow", item.optDouble("level", 0.0))
             val high = item.optDouble("zoneHigh", item.optDouble("level", 0.0))
