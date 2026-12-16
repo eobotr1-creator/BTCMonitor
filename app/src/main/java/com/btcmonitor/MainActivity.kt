@@ -201,7 +201,7 @@ class MainActivity : Activity() {
     @Volatile private var latestLiquidityAbsorptionBuyUsd = 0.0
     @Volatile private var latestLiquidityAbsorptionSellUsd = 0.0
     @Volatile private var latestLiquidityAbsorptionAt = 0L
-    @Volatile private var latestLiquidityOiByVenue = mutableMapOf<String, Double>()
+    private val latestLiquidityOiByVenue = ConcurrentHashMap<String, Double>()
     @Volatile private var latestLiquidityOiChangePct = 0.0
     @Volatile private var latestLiquidityOiAt = 0L
     private val latestLiquidityOiChangeByVenue = ConcurrentHashMap<String, Double>()
@@ -221,6 +221,7 @@ class MainActivity : Activity() {
     private val crossExchangeCandles = ConcurrentHashMap<String, ConcurrentHashMap<String, List<Candle>>>()
     // Отдельная карта для прогнозов: не участвует в расчёте S/R и подтверждениях уровней.
     private val forecastExchangeCandles = ConcurrentHashMap<String, ConcurrentHashMap<String, List<Candle>>>()
+    private var forecastLearningRecordsCache: JSONArray? = null
     @Volatile private var crossExchangeStatus = "Ожидание Bybit и OKX"
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
     private val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
@@ -3572,8 +3573,14 @@ class MainActivity : Activity() {
     }
 
     private fun loadForecastLearningRecords(): JSONArray {
-        return try { JSONArray(preferences.getString("forecast_learning_records_v1", "[]") ?: "[]") }
-        catch (_: Exception) { JSONArray() }
+        forecastLearningRecordsCache?.let { return it }
+        val loaded = try {
+            JSONArray(preferences.getString("forecast_learning_records_v1", "[]") ?: "[]")
+        } catch (_: Exception) {
+            JSONArray()
+        }
+        forecastLearningRecordsCache = loaded
+        return loaded
     }
 
     // Подтверждённый пробой — два последовательных закрытия за границей зоны.
@@ -3624,6 +3631,7 @@ class MainActivity : Activity() {
             val trimmed = JSONArray()
             val start = (records.length() - 1500).coerceAtLeast(0)
             for (i in start until records.length()) trimmed.put(records.getJSONObject(i))
+            forecastLearningRecordsCache = trimmed
             preferences.edit().putString("forecast_learning_records_v1", trimmed.toString()).apply()
         }
     }
@@ -3654,6 +3662,7 @@ class MainActivity : Activity() {
         val trimmed = JSONArray()
         val start = (records.length() - 1500).coerceAtLeast(0)
         for (i in start until records.length()) trimmed.put(records.getJSONObject(i))
+        forecastLearningRecordsCache = trimmed
         preferences.edit().putString("forecast_learning_records_v1", trimmed.toString())
             .putLong(key, now).apply()
     }
