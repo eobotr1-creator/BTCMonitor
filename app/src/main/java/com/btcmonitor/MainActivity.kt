@@ -3285,7 +3285,8 @@ class MainActivity : Activity() {
         val levels = activePriceLevels
         val names = listOf("R1", "R2", "R3", "S1", "S2", "S3")
         val builder = StringBuilder()
-        builder.append("Внешний аналитический источник: CoinLore (сейчас подключён один аналитический поставщик)\n")
+        builder.append("Внешние аналитические источники: CoinLore + FullSwing AI.\\n")
+        builder.append("Выбор: ближайшие реальные зоны; совпадения объединяются в пределах 0,25%, фиксированного шага между уровнями нет.\\n")
         builder.append("Правило публикации: уровни фиксируются на 60 минут; цена и новые свечи не двигают их внутри часа.\n")
         builder.append("Последняя распознанная дата CoinLore: ")
             .append(levels.updatedAt.ifBlank { coinLoreUpdatedAt })
@@ -3293,7 +3294,8 @@ class MainActivity : Activity() {
         builder.append("Свежесть по периодам (проверка перед расчётом):\n")
             .append(levels.sourceDiagnostics.ifBlank { "Проверка ещё не выполнена" })
             .append("\n")
-        builder.append("Состояние: ").append(coinLoreStatus).append("\n")
+        builder.append("Состояние: ").append(coinLoreStatus).append("\\n")
+        builder.append("FullSwing: ").append(fullSwingStatus).append("; обновление: ").append(fullSwingUpdatedAt).append("\\n")
         builder.append("Биржи стаканов: ").append(liquidityVenueDiagnostics).append("\n")
         builder.append("История свечей: Binance + ").append(crossExchangeStatus).append("\n")
         builder.append("Сигнал закрепления 1H/4H: ").append(confirmationStatusText).append("\n")
@@ -3316,13 +3318,13 @@ class MainActivity : Activity() {
             } else {
                 builder.append("Подтверждений: ").append(item.sources.size).append("\n")
                 builder.append("Источники: ").append(item.sources.joinToString(", ")).append("\n")
-                builder.append("Сила CoinLore: ").append(item.strength)
+                builder.append("Сила уровня: ").append(item.strength)
                     .append("; касаний: ").append(item.touches).append("\n")
                 builder.append(item.details).append("\n\n")
             }
         }
         builder.append(
-            "CoinLore задаёт исходные уровни. Binance, Bybit и OKX проверяют и уточняют только близкие зоны; они не создают уровни самостоятельно. Стакан влияет на оценку подтверждения, но не перемещает цену. Новые уровни публикуются только при часовом обновлении."
+            "CoinLore и FullSwing AI дают внешние ориентиры. Binance, Bybit и OKX подтверждают их рыночной структурой. Стакан влияет на оценку подтверждения, но не перемещает цену. Новые уровни публикуются только при часовом обновлении."
         )
 
         val content = TextView(this).apply {
