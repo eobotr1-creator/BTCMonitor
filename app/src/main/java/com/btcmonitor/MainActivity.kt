@@ -1625,6 +1625,7 @@ class MainActivity : Activity() {
                                 currentPrice = price
                                 currentPercent = percent
                                 updatePriceViews()
+                                rebuildExternalPriceLevels()
                             }
                         }
                     } catch (_: Exception) {
