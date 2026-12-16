@@ -197,11 +197,16 @@ class MainActivity : Activity() {
     @Volatile private var latestLiquidityFlowAt = 0L
     @Volatile private var latestLiquidityPrintBuyUsd = 0.0
     @Volatile private var latestLiquidityPrintSellUsd = 0.0
+    @Volatile private var latestLiquidityPrintAt = 0L
     @Volatile private var latestLiquidityAbsorptionBuyUsd = 0.0
     @Volatile private var latestLiquidityAbsorptionSellUsd = 0.0
+    @Volatile private var latestLiquidityAbsorptionAt = 0L
     @Volatile private var latestLiquidityOiByVenue = mutableMapOf<String, Double>()
+    @Volatile private var latestLiquidityOiChangePct = 0.0
+    @Volatile private var latestLiquidityOiAt = 0L
     @Volatile private var latestLiquidityLiquidationLongUsd = 0.0
     @Volatile private var latestLiquidityLiquidationShortUsd = 0.0
+    @Volatile private var latestLiquidityLiquidationAt = 0L
     @Volatile private var latestLiquidityMarketDataAt = 0L
     private val liquidityBandFirstSeen = ConcurrentHashMap<String, Long>()
 
@@ -215,6 +220,7 @@ class MainActivity : Activity() {
     @Volatile private var crossExchangeStatus = "Ожидание Bybit и OKX"
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
     private val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
+    private val marketDirectionViews = mutableListOf<TextView>()
     private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа")
     // Каждый горизонт использует собственный набор свечей Binance:
     // 1m -> 15m; 5m -> 1h; 15m -> 4h; 1h -> 24h.
@@ -589,7 +595,22 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        sourceInfoRow.addView(View(this), LinearLayout.LayoutParams(0, dp(26), 1f))
+        marketDirectionViews.clear()
+        forecastHorizons.forEachIndexed { index, horizon ->
+            val directionView = TextView(this).apply {
+                text = "$horizon ↑— ↓—"
+                textSize = 8.2f
+                setTextColor(Color.LTGRAY)
+                gravity = Gravity.CENTER
+                setSingleLine(true)
+                includeFontPadding = false
+            }
+            sourceInfoRow.addView(
+                directionView,
+                LinearLayout.LayoutParams(0, dp(26), 1f)
+            )
+            marketDirectionViews.add(directionView)
+        }
         val sourceInfoButton = TextView(this).apply {
             text = "i"
             textSize = 13f
@@ -2207,6 +2228,7 @@ class MainActivity : Activity() {
                     }
                     latestLiquidityPrintBuyUsd = buy
                     latestLiquidityPrintSellUsd = sell
+                    latestLiquidityPrintAt = now
                 }
                 "liquidations" -> {
                     val rows = payload as? JSONArray ?: return
@@ -2220,6 +2242,7 @@ class MainActivity : Activity() {
                     }
                     latestLiquidityLiquidationLongUsd = longs
                     latestLiquidityLiquidationShortUsd = shorts
+                    latestLiquidityLiquidationAt = now
                 }
                 "absorption" -> {
                     val obj = payload as? JSONObject ?: return
@@ -2238,6 +2261,7 @@ class MainActivity : Activity() {
                     }
                     latestLiquidityAbsorptionBuyUsd = buy
                     latestLiquidityAbsorptionSellUsd = sell
+                    latestLiquidityAbsorptionAt = now
                 }
                 "oi" -> {
                     val obj = payload as? JSONObject ?: return
@@ -2246,7 +2270,13 @@ class MainActivity : Activity() {
                     val reading = obj.optJSONObject("reading") ?: return
                     val base = reading.optDouble("base", Double.NaN)
                     if (venue.isNotBlank() && base.isFinite() && base > 0.0) {
+                        val previous = latestLiquidityOiByVenue[venue]
+                        if (previous != null && previous > 0.0) {
+                            latestLiquidityOiChangePct =
+                                ((base - previous) / previous * 100.0).coerceIn(-5.0, 5.0)
+                        }
                         latestLiquidityOiByVenue[venue] = base
+                        latestLiquidityOiAt = now
                     }
                 }
                 "tape" -> {
@@ -2262,6 +2292,7 @@ class MainActivity : Activity() {
                     if (total > 0.0 && latestLiquidityPrintBuyUsd + latestLiquidityPrintSellUsd <= 0.0) {
                         latestLiquidityPrintBuyUsd = total * 0.5
                         latestLiquidityPrintSellUsd = total * 0.5
+                        latestLiquidityPrintAt = now
                     }
                 }
             }
@@ -3212,6 +3243,100 @@ class MainActivity : Activity() {
         return (1.0 - absorption).coerceIn(0.0, 1.0)
     }
 
+    /**
+     * Общая вероятность роста BTC для каждого горизонта.
+     * Использует только историю собственного горизонта и свежие сигналы;
+     * устаревшие потоки не участвуют в оценке.
+     */
+    private fun calculateMarketDirectionProbability(horizonIndex: Int): Double? {
+        if (selectedSymbol != "BTCUSDT") return null
+        val timeframe = forecastTimeframes.getOrNull(horizonIndex) ?: return null
+        val barsAhead = forecastBarsAhead.getOrNull(horizonIndex) ?: return null
+        val history = timeframeCandles[timeframe]?.toList() ?: return null
+        if (history.size <= barsAhead + 30) return null
+
+        var upMoves = 0
+        var validMoves = 0
+        val sampleStart = (history.size - 240 - barsAhead).coerceAtLeast(0)
+        for (i in sampleStart until history.size - barsAhead) {
+            val from = history[i].close
+            val to = history[i + barsAhead].close
+            if (from <= 0.0 || to <= 0.0) continue
+            if (to > from) upMoves++
+            validMoves++
+        }
+        if (validMoves < 20) return null
+
+        val historicalUp = upMoves.toDouble() / validMoves * 100.0
+        val sampleConfidence = (validMoves.toDouble() / (validMoves + 80.0)).coerceIn(0.0, 0.75)
+        var probability = 50.0 + (historicalUp - 50.0) * sampleConfidence
+
+        val momentumBars = when (horizonIndex) {
+            0 -> 5
+            1 -> 6
+            2 -> 4
+            else -> 3
+        }
+        if (history.size > momentumBars) {
+            val reference = history[history.lastIndex - momentumBars].close
+            val latest = history.last().close
+            if (reference > 0.0 && latest > 0.0) {
+                val momentumPct = (latest - reference) / reference * 100.0
+                probability += momentumPct.coerceIn(-1.5, 1.5) * 4.0
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        if (now - latestLiquidityFlowAt <= 30_000L) {
+            val total = latestLiquidityFlowBuyUsd + latestLiquidityFlowSellUsd
+            if (total > 0.0) {
+                probability += ((latestLiquidityFlowBuyUsd - latestLiquidityFlowSellUsd) / total)
+                    .coerceIn(-1.0, 1.0) * 6.0
+            }
+        }
+        if (now - latestLiquidityPrintAt <= 15_000L) {
+            val total = latestLiquidityPrintBuyUsd + latestLiquidityPrintSellUsd
+            if (total > 0.0) {
+                probability += ((latestLiquidityPrintBuyUsd - latestLiquidityPrintSellUsd) / total)
+                    .coerceIn(-1.0, 1.0) * 5.0
+            }
+        }
+        if (now - latestLiquidityAbsorptionAt <= 30_000L) {
+            val total = latestLiquidityAbsorptionBuyUsd + latestLiquidityAbsorptionSellUsd
+            if (total > 0.0) {
+                probability += ((latestLiquidityAbsorptionBuyUsd - latestLiquidityAbsorptionSellUsd) / total)
+                    .coerceIn(-1.0, 1.0) * 3.0
+            }
+        }
+        if (now - latestLiquidityLiquidationAt <= 60_000L) {
+            val total = latestLiquidityLiquidationLongUsd + latestLiquidityLiquidationShortUsd
+            if (total > 0.0) {
+                // Ликвидации SHORT обычно сопровождают движение вверх, LONG — вниз.
+                probability += ((latestLiquidityLiquidationShortUsd - latestLiquidityLiquidationLongUsd) / total)
+                    .coerceIn(-1.0, 1.0) * 3.0
+            }
+        }
+        if (now - latestLiquidityOiAt <= 120_000L && abs(latestLiquidityOiChangePct) >= 0.02) {
+            val latest = history.last().close
+            val reference = history.getOrNull(history.lastIndex - momentumBars)?.close ?: latest
+            val priceDirection = if (latest >= reference) 1.0 else -1.0
+            // Рост OI подтверждает текущее движение; падение OI не трактуется как сигнал направления.
+            if (latestLiquidityOiChangePct > 0.0) {
+                probability += priceDirection * min(2.0, latestLiquidityOiChangePct * 0.8)
+            }
+        }
+
+        if (now - latestLiquidityUpdateAt <= 30_000L) {
+            val bidUsd = latestBidBands.sumOf { it.usd }
+            val askUsd = latestAskBands.sumOf { it.usd }
+            val total = bidUsd + askUsd
+            if (total > 0.0) {
+                probability += ((bidUsd - askUsd) / total).coerceIn(-1.0, 1.0) * 5.0
+            }
+        }
+        return probability.coerceIn(5.0, 95.0)
+    }
+
     private fun calculateDirectionalProbability(
         levelPrice: Double?,
         isSupport: Boolean,
@@ -3337,6 +3462,15 @@ class MainActivity : Activity() {
             }
         }
 
+        // Общий рыночный прогноз служит дополнительным подтверждением,
+        // но не заменяет индивидуальную статистику конкретного уровня.
+        val marketUpProbability = calculateMarketDirectionProbability(horizonIndex)
+        if (marketUpProbability != null) {
+            val levelDirectionProbability = if (isSupport) 100.0 - marketUpProbability
+                else marketUpProbability
+            probability = probability * 0.88 + levelDirectionProbability * 0.12
+        }
+
         // Волатильность также берётся из собственного таймфрейма прогноза.
         val volatilityBars = when (horizonIndex) {
             0 -> 30
@@ -3387,6 +3521,25 @@ class MainActivity : Activity() {
             "S1" to true, "S2" to true, "S3" to true,
             "R1" to false, "R2" to false, "R3" to false
         )
+        for (index in forecastHorizons.indices) {
+            val upProbability = calculateMarketDirectionProbability(index)
+            marketDirectionViews.getOrNull(index)?.apply {
+                text = if (upProbability == null) {
+                    "${forecastHorizons[index]} ↑— ↓—"
+                } else {
+                    "${forecastHorizons[index]} ↑${upProbability.toInt()}% ↓${(100.0 - upProbability).toInt()}%"
+                }
+                setTextColor(
+                    when {
+                        upProbability == null -> Color.LTGRAY
+                        upProbability >= 55.0 -> green
+                        upProbability <= 45.0 -> red
+                        else -> Color.LTGRAY
+                    }
+                )
+            }
+        }
+
         for ((name, levelPrice) in levelPrices) {
             val support = levelIsSupport[name] ?: continue
             val percentages = forecastPercentViews[name] ?: continue
