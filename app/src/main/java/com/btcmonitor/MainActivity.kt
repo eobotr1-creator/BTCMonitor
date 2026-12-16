@@ -185,6 +185,7 @@ class MainActivity : Activity() {
 
     // Последний набор уровней и свежий снимок объединённых стаканов.
     @Volatile private var activePriceLevels = PriceLevels()
+    @Volatile private var frozenPriceLevelsAt = 0L
     // Кандидат на замену уровня должен сохраняться не менее 15 минут
     // и быть замечен минимум в трёх независимых расчётах.
     private data class PendingLevelUpdate(
@@ -2810,257 +2811,261 @@ class MainActivity : Activity() {
         )
     }
 
+    /**
+     * Внешняя аналитика задаёт все шесть исходных уровней.
+     * Биржевые свечи и Pivot Points могут только уточнить цену рядом
+     * с внешним ориентиром; самостоятельно создавать S1-S3/R1-R3 им нельзя.
+     * Публикация выполняется не чаще одного раза в час.
+     */
     private fun applyExternalLevelConfirmations() {
+        if (destroyed || selectedSymbol != "BTCUSDT") return
+        val now = System.currentTimeMillis()
+        val hourMs = 60L * 60L * 1000L
+        val old = activePriceLevels
+        if (hasAnyPriceLevel(old) && frozenPriceLevelsAt > 0L &&
+            now - frozenPriceLevelsAt < hourMs) return
+
         val base = externalPriceLevels
         val price = currentPrice
-        if (price <= 0.0) return
-        if (System.currentTimeMillis() - lastExternalConfirmationAt < 10_000L) return
-        lastExternalConfirmationAt = System.currentTimeMillis()
+        if (price <= 0.0 || !hasAnyPriceLevel(base)) return
 
-        data class Candidate(val price: Double, val support: Boolean, val source: String,
-            val frame: String, val detail: String, val score: Double)
-        data class Cluster(val items: MutableList<Candidate>) {
-            val price: Double get() = items.sumOf { it.price * it.score } / items.sumOf { it.score }.coerceAtLeast(0.001)
-            val score: Double get() = items.sumOf { it.score }
+        data class MarketPoint(
+            val price: Double,
+            val support: Boolean,
+            val source: String,
+            val frame: String,
+            val detail: String,
+            val weight: Double
+        )
+        val marketPoints = mutableListOf<MarketPoint>()
+
+        fun addMarket(value: Double, source: String, frame: String, detail: String, weight: Double) {
+            if (!value.isFinite() || value <= 0.0) return
+            val support = value < price
+            if (value == price) return
+            marketPoints.add(MarketPoint(value, support, source, frame, detail, weight.coerceAtLeast(0.1)))
         }
-        val candidates = mutableListOf<Candidate>()
-        fun add(value: Double?, support: Boolean, source: String, frame: String, detail: String, score: Double) {
-            if (value == null || !value.isFinite() || value <= 0.0) return
-            if ((support && value >= price) || (!support && value <= price)) return
-            candidates.add(Candidate(value, support, source, frame, detail, score.coerceAtLeast(0.1)))
-        }
 
-        // CoinLore остаётся независимым источником кандидатов, но больше не определяет все шесть уровней.
-        listOf(Triple(base.s1, true, "S1"), Triple(base.s2, true, "S2"), Triple(base.s3, true, "S3"),
-            Triple(base.r1, false, "R1"), Triple(base.r2, false, "R2"), Triple(base.r3, false, "R3"))
-            .forEach { (value, support, name) ->
-                val e = base.evidence[name]
-                add(value, support, "CoinLore", "опубликованные периоды", e?.details ?: name,
-                    (when (e?.strength) { "Strong" -> 4.0; "Medium" -> 2.5; else -> 1.5 }) +
-                        (e?.touches ?: 0).coerceAtMost(10) * 0.15)
-            }
-
-        val weights = mapOf("1m" to 0.25, "5m" to 0.4, "15m" to 0.7, "1h" to 1.0,
-            "1d" to 2.0, "1w" to 2.7, "1M" to 3.2)
-        fun swings(source: String, frame: String, bars: List<Candle>) {
+        val timeframeWeights = mapOf(
+            "1m" to 0.25, "5m" to 0.4, "15m" to 0.7, "1h" to 1.0,
+            "4h" to 1.5, "1d" to 2.0, "1w" to 2.7, "1M" to 3.2
+        )
+        fun collectSwings(source: String, frame: String, bars: List<Candle>) {
             if (bars.size < 5) return
-            val w = weights[frame] ?: 1.0
+            val weight = timeframeWeights[frame] ?: 1.0
             for (i in 2 until bars.size - 2) {
-                val b = bars[i]
-                val low = b.low <= bars[i-1].low && b.low <= bars[i-2].low && b.low < bars[i+1].low && b.low < bars[i+2].low
-                val high = b.high >= bars[i-1].high && b.high >= bars[i-2].high && b.high > bars[i+1].high && b.high > bars[i+2].high
-                if (low) add(b.low, true, source, frame, "Full Swing 2+2", w)
-                if (high) add(b.high, false, source, frame, "Full Swing 2+2", w)
+                val candle = bars[i]
+                val isLow = candle.low <= bars[i - 1].low &&
+                    candle.low <= bars[i - 2].low &&
+                    candle.low < bars[i + 1].low &&
+                    candle.low < bars[i + 2].low
+                val isHigh = candle.high >= bars[i - 1].high &&
+                    candle.high >= bars[i - 2].high &&
+                    candle.high > bars[i + 1].high &&
+                    candle.high > bars[i + 2].high
+                if (isLow) addMarket(candle.low, source, frame, "Swing 2+2", weight)
+                if (isHigh) addMarket(candle.high, source, frame, "Swing 2+2", weight)
             }
         }
-        timeframeCandles.toMap().forEach { (frame, bars) -> swings("Binance", frame, bars) }
+        timeframeCandles.toMap().forEach { (frame, bars) ->
+            collectSwings("Binance", frame, bars)
+        }
         crossExchangeCandles.toMap().forEach { (venue, frames) ->
-            frames.toMap().forEach { (frame, bars) -> swings(venue, frame, bars) }
+            frames.toMap().forEach { (frame, bars) ->
+                collectSwings(venue, frame, bars)
+            }
         }
 
-        // Pivot Points считаются отдельно по предыдущей закрытой дневной/недельной свече каждой биржи.
-        fun pivots(source: String, frame: String, bars: List<Candle>) {
+        // Pivot Points предыдущих закрытых дневных/недельных свечей —
+        // только подтверждение и уточнение уже опубликованного внешнего уровня.
+        fun collectPivots(source: String, frame: String, bars: List<Candle>) {
             if (bars.size < 2) return
-            val p = bars[bars.lastIndex - 1]
-            val pp = (p.high + p.low + p.close) / 3.0
-            val range = p.high - p.low
-            val s = listOf(2.0 * pp - p.high, pp - range, p.low - 2.0 * (p.high - pp))
-            val r = listOf(2.0 * pp - p.low, pp + range, p.high + 2.0 * (pp - p.low))
-            s.forEachIndexed { i, v -> add(v, true, "$source Pivot Points", frame, "Floor S" + (i + 1), if (frame == "1w") 3.2 else 2.4) }
-            r.forEachIndexed { i, v -> add(v, false, "$source Pivot Points", frame, "Floor R" + (i + 1), if (frame == "1w") 3.2 else 2.4) }
+            val previous = bars[bars.lastIndex - 1]
+            val pivot = (previous.high + previous.low + previous.close) / 3.0
+            val range = previous.high - previous.low
+            val supports = listOf(
+                2.0 * pivot - previous.high,
+                pivot - range,
+                previous.low - 2.0 * (previous.high - pivot)
+            )
+            val resistances = listOf(
+                2.0 * pivot - previous.low,
+                pivot + range,
+                previous.high + 2.0 * (pivot - previous.low)
+            )
+            supports.forEachIndexed { index, value ->
+                addMarket(value, "$source Pivot Points", frame, "Floor S${index + 1}", if (frame == "1w") 3.2 else 2.4)
+            }
+            resistances.forEachIndexed { index, value ->
+                addMarket(value, "$source Pivot Points", frame, "Floor R${index + 1}", if (frame == "1w") 3.2 else 2.4)
+            }
         }
-        timeframeCandles.toMap().forEach { (frame, bars) -> if (frame == "1d" || frame == "1w") pivots("Binance", frame, bars) }
+        timeframeCandles.toMap().forEach { (frame, bars) ->
+            if (frame == "1d" || frame == "1w") collectPivots("Binance", frame, bars)
+        }
         crossExchangeCandles.toMap().forEach { (venue, frames) ->
-            listOf("1d", "1w").forEach { frame -> frames[frame]?.let { pivots(venue, frame, it) } }
+            listOf("1d", "1w").forEach { frame ->
+                frames[frame]?.let { collectPivots(venue, frame, it) }
+            }
         }
 
-        // Объединяем сигналы всех периодов в ценовые зоны. Номер уровня
-        // определяется расстоянием и независимыми подтверждениями, не ТФ.
-        val previousStrengths = levelStrengths.toMap()
-        val clusterCounts = mutableMapOf<String, Int>()
-        fun select(support: Boolean): List<Pair<String, Cluster>> {
-            val sorted = candidates.filter { it.support == support }.sortedBy { it.price }
-            val clusters = mutableListOf<Cluster>()
-            sorted.forEach { item ->
-                val near = clusters.minByOrNull { kotlin.math.abs(it.price - item.price) / item.price }
-                if (near != null && kotlin.math.abs(near.price - item.price) / item.price <= 0.006) {
-                    near.items.add(item)
-                } else {
-                    clusters.add(Cluster(mutableListOf(item)))
-                }
-            }
-
-            val ordered = if (support) clusters.sortedByDescending { it.price }
-                else clusters.sortedBy { it.price }
-            val labels = if (support) listOf("S1", "S2", "S3")
-                else listOf("R1", "R2", "R3")
-            val used = mutableSetOf<Cluster>()
-            val result = mutableListOf<Pair<String, Cluster>>()
-            clusterCounts[if (support) "S" else "R"] = clusters.size
-
-            fun confirmed(cluster: Cluster): Boolean {
-                val sources = cluster.items.map { it.source }.distinct()
-                val hasCoinLore = cluster.items.any { it.source == "CoinLore" }
-                val hasMarketStructure = cluster.items.any {
-                    it.source != "CoinLore" && it.frame != "опубликованные периоды"
-                }
-                // CoinLore подтверждает свечную зону, но не заменяет рыночную структуру.
-                return cluster.items.size >= 2 || sources.size >= 2 ||
-                    (hasCoinLore && hasMarketStructure)
-            }
-
-            fun pickForDepth(index: Int): Cluster? {
-                // Глубина определяется положением зоны относительно рынка и
-                // независимыми подтверждениями, а НЕ принадлежностью к таймфрейму.
-                // Для R3/S3 нет верхнего ограничения расстояния.
-                val minDistanceFromPrice = when (index) {
-                    0 -> 0.0
-                    1 -> 0.025
-                    else -> 0.10
-                }
-                val minGapFromPrevious = when (index) {
-                    0 -> 0.0
-                    1 -> 0.015
-                    else -> 0.05
-                }
-                val previous = result.lastOrNull()?.second
-                return ordered.asSequence()
-                    .filter { it !in used }
-                    .filter { cluster ->
-                        val distance = kotlin.math.abs(cluster.price - price) / price
-                        val gap = previous?.let {
-                            kotlin.math.abs(cluster.price - it.price) / price
-                        } ?: Double.POSITIVE_INFINITY
-                        distance >= minDistanceFromPrice &&
-                            gap >= minGapFromPrevious &&
-                            confirmed(cluster) &&
-                            cluster.score >= when (index) {
-                                0 -> 1.0
-                                1 -> 2.0
-                                else -> 2.5
-                            }
-                    }
-                    .minByOrNull { kotlin.math.abs(it.price - price) }
-            }
-
-            for (index in 0..2) {
-                val selected = pickForDepth(index) ?: continue
-                used.add(selected)
-                result.add(labels[index] to selected)
-            }
-
-            return result
-        }
-
-        val chosen = select(true) + select(false)
-        val vals = mutableMapOf<String, Double>()
-        val zones = mutableMapOf<String, Pair<Double, Double>>()
+        val values = mutableMapOf<String, Double?>()
+        val zones = mutableMapOf<String, Pair<Double?, Double?>>()
         val evidence = mutableMapOf<String, LevelEvidence>()
         levelStrengths.clear()
-        chosen.forEach { (name, cluster) ->
-            val v = cluster.price
-            vals[name] = v
-            val spread = cluster.items.maxOf { it.price } - cluster.items.minOf { it.price }
-            val pad = max(v * 0.001, spread * 0.5)
-            zones[name] = (v - pad).coerceAtLeast(0.0) to v + pad
-            val sources = cluster.items.map { it.source }.distinct()
-            val details = cluster.items.groupBy { it.source + " " + it.frame }.entries.joinToString("\n") { entry ->
-                entry.key + ": " + entry.value.joinToString("; ") { it.detail + " (" + formatPrice(it.price) + ")" }
-            }
-            evidence[name] = LevelEvidence(sources, details,
-                when { sources.size >= 4 -> "Strong"; sources.size >= 2 -> "Medium"; else -> "Weak" },
-                cluster.items.size, base.updatedAt.ifBlank { coinLoreUpdatedAt })
-            levelStrengths[name] = (42 + sources.size * 9 + cluster.items.size.coerceAtMost(8) * 2).coerceAtMost(95)
+
+        fun externalValue(name: String): Double? = when (name) {
+            "S1" -> base.s1; "S2" -> base.s2; "S3" -> base.s3
+            "R1" -> base.r1; "R2" -> base.r2; else -> base.r3
+        }
+        fun externalZone(name: String): Pair<Double?, Double?> = when (name) {
+            "S1" -> base.s1Low to base.s1High
+            "S2" -> base.s2Low to base.s2High
+            "S3" -> base.s3Low to base.s3High
+            "R1" -> base.r1Low to base.r1High
+            "R2" -> base.r2Low to base.r2High
+            else -> base.r3Low to base.r3High
         }
 
-        val bid = latestBidBands.toList()
-        val ask = latestAskBands.toList()
-        evidence.toMap().forEach { (name, e) ->
-            val zone = zones[name] ?: return@forEach
+        val matchTolerance = 0.006 // допустимое совпадение с внешней зоной, не расстояние между уровнями
+        for (name in listOf("S1", "S2", "S3", "R1", "R2", "R3")) {
+            val anchor = externalValue(name)
+            val previousValue = when (name) {
+                "S1" -> old.s1; "S2" -> old.s2; "S3" -> old.s3
+                "R1" -> old.r1; "R2" -> old.r2; else -> old.r3
+            }
+            // При отсутствии свежего внешнего значения не придумываем замену:
+            // сохраняем уже опубликованную отметку.
+            if (anchor == null || !anchor.isFinite() || anchor <= 0.0) {
+                values[name] = previousValue
+                val oldZone = when (name) {
+                    "S1" -> old.s1Low to old.s1High; "S2" -> old.s2Low to old.s2High
+                    "S3" -> old.s3Low to old.s3High; "R1" -> old.r1Low to old.r1High
+                    "R2" -> old.r2Low to old.r2High; else -> old.r3Low to old.r3High
+                }
+                zones[name] = oldZone
+                evidence[name] = old.evidence[name] ?: LevelEvidence()
+                if (previousValue != null) levelStrengths[name] = 50
+                continue
+            }
+
+            val isSupport = name.startsWith("S")
+            val matching = marketPoints.filter { point ->
+                point.support == isSupport &&
+                    abs(point.price - anchor) / anchor <= matchTolerance
+            }
+            val externalEvidence = base.evidence[name] ?: LevelEvidence()
+            val externalWeight = when (externalEvidence.strength) {
+                "Strong" -> 5.0
+                "Medium" -> 3.5
+                else -> 2.5
+            } + externalEvidence.touches.coerceAtMost(10) * 0.2
+
+            val totalWeight = externalWeight + matching.sumOf { it.weight }
+            val refinedPrice = if (matching.isEmpty()) anchor else
+                (anchor * externalWeight + matching.sumOf { it.price * it.weight }) /
+                    totalWeight.coerceAtLeast(0.001)
+
+            val externalBounds = externalZone(name)
+            val allPrices = matching.map { it.price } + listOfNotNull(externalBounds.first, anchor, externalBounds.second)
+            val low = allPrices.minOrNull()
+            val high = allPrices.maxOrNull()
+            values[name] = refinedPrice
+            zones[name] = low to high
+
+            val marketSources = matching.map { it.source }.distinct()
+            val sourceList = (listOf("CoinLore") + marketSources).distinct()
+            val marketDetails = matching.groupBy { it.source + " " + it.frame }
+                .entries.joinToString("\n") { entry ->
+                    entry.key + ": " + entry.value.joinToString("; ") {
+                        it.detail + " (" + formatPrice(it.price) + ")"
+                    }
+                }
+            val details = buildString {
+                append(externalEvidence.details.ifBlank { "Внешний уровень CoinLore" })
+                if (marketDetails.isNotBlank()) {
+                    append("\nБиржевая проверка и уточнение:\n").append(marketDetails)
+                } else {
+                    append("\nСовпадающая рыночная зона не найдена; сохранена внешняя цена без сдвига.")
+                }
+            }
+            evidence[name] = LevelEvidence(
+                sources = sourceList,
+                details = details,
+                strength = when {
+                    marketSources.size >= 3 -> "Strong"
+                    marketSources.size >= 1 -> "Medium"
+                    else -> externalEvidence.strength.ifBlank { "Weak" }
+                },
+                touches = externalEvidence.touches,
+                updatedAt = externalEvidence.updatedAt.ifBlank { base.updatedAt }
+            )
+            levelStrengths[name] = (42 + marketSources.size * 10 +
+                matching.size.coerceAtMost(8) * 2 +
+                externalEvidence.touches.coerceAtMost(8)).coerceIn(35, 95)
+        }
+
+        // Ликвидность стакана подтверждает/ослабляет доверие, но не перемещает цену уровня.
+        for (name in listOf("S1", "S2", "S3", "R1", "R2", "R3")) {
+            val zone = zones[name] ?: continue
+            val low = zone.first ?: continue
+            val high = zone.second ?: continue
             val support = name.startsWith("S")
-            val bands = if (support) bid else ask
-            val matching = bands.filter { it.high >= zone.first && it.low <= zone.second }
-            if (matching.isNotEmpty()) {
-                val exchangeCount = matching.map { it.venue }.distinct().size
-                val persistenceMs = matching.maxOfOrNull { it.ageMs } ?: 0L
-                val flowFresh = System.currentTimeMillis() - latestLiquidityFlowAt <= 30_000L
-                val flowBuy = if (flowFresh) latestLiquidityFlowBuyUsd else 0.0
-                val flowSell = if (flowFresh) latestLiquidityFlowSellUsd else 0.0
-                val flowTotal = flowBuy + flowSell
-                val directionalFlow = if (support) flowBuy - flowSell else flowSell - flowBuy
-                val flowBonus = if (flowTotal > 0.0) (directionalFlow / flowTotal).coerceIn(0.0, 1.0) * 4.0 else 0.0
-                // Aggressive sells absorbed by passive bids support S; aggressive buys absorbed by passive asks support R.
-                val absorptionUsd = if (support) latestLiquidityAbsorptionSellUsd else latestLiquidityAbsorptionBuyUsd
-                val absorptionBonus = if (absorptionUsd >= 25_000.0) 2 else 0
-                val exchangeBonus = ((exchangeCount - 1).coerceAtLeast(0) * 2)
-                val persistenceBonus = (persistenceMs / 30_000L).coerceIn(0L, 3L).toInt()
-                val bonus = (4 + exchangeBonus + persistenceBonus + flowBonus.toInt() + absorptionBonus).coerceAtMost(14)
-                val flowText = if (flowFresh) "\nTaker flow BUY: " + formatPrice(flowBuy) + " USD; SELL: " + formatPrice(flowSell) + " USD." else ""
-                evidence[name] = e.copy(sources = (e.sources + "LiquidityMapper (стаканы)").distinct(),
-                    details = e.details + "\nСтакан: бирж $exchangeCount; устойчивость ${persistenceMs / 1000L} сек." + flowText)
+            val bands = if (support) latestBidBands else latestAskBands
+            val matchingBands = bands.filter { it.high >= low && it.low <= high }
+            if (matchingBands.isNotEmpty()) {
+                val venues = matchingBands.map { it.venue }.distinct().size
+                val persistence = matchingBands.maxOfOrNull { it.ageMs } ?: 0L
+                val bonus = ((venues - 1).coerceAtLeast(0) * 2 +
+                    (persistence / 30_000L).coerceIn(0L, 3L).toInt()).coerceAtMost(8)
                 levelStrengths[name] = ((levelStrengths[name] ?: 50) + bonus).coerceAtMost(99)
+                val oldEvidence = evidence[name] ?: LevelEvidence()
+                evidence[name] = oldEvidence.copy(
+                    sources = (oldEvidence.sources + "LiquidityMapper (подтверждение стаканом)").distinct(),
+                    details = oldEvidence.details +
+                        "\nСтакан: подтверждение на биржах $venues; устойчивость ${persistence / 1000L} сек. Цена уровня стаканом не изменялась."
+                )
             }
         }
 
-        fun v(name: String) = vals[name]
-        val updatedLevels = PriceLevels(
-            s1=v("S1"), s2=v("S2"), s3=v("S3"), r1=v("R1"), r2=v("R2"), r3=v("R3"),
-            s1Low=zones["S1"]?.first, s1High=zones["S1"]?.second,
-            s2Low=zones["S2"]?.first, s2High=zones["S2"]?.second,
-            s3Low=zones["S3"]?.first, s3High=zones["S3"]?.second,
-            r1Low=zones["R1"]?.first, r1High=zones["R1"]?.second,
-            r2Low=zones["R2"]?.first, r2High=zones["R2"]?.second,
-            r3Low=zones["R3"]?.first, r3High=zones["R3"]?.second,
-            evidence=evidence, updatedAt=base.updatedAt,
+        val updated = PriceLevels(
+            s1 = values["S1"], s2 = values["S2"], s3 = values["S3"],
+            r1 = values["R1"], r2 = values["R2"], r3 = values["R3"],
+            s1Low = zones["S1"]?.first, s1High = zones["S1"]?.second,
+            s2Low = zones["S2"]?.first, s2High = zones["S2"]?.second,
+            s3Low = zones["S3"]?.first, s3High = zones["S3"]?.second,
+            r1Low = zones["R1"]?.first, r1High = zones["R1"]?.second,
+            r2Low = zones["R2"]?.first, r2High = zones["R2"]?.second,
+            r3Low = zones["R3"]?.first, r3High = zones["R3"]?.second,
+            evidence = evidence,
+            updatedAt = base.updatedAt,
             sourceDiagnostics = buildString {
                 append(base.sourceDiagnostics)
-                append("\nОбщий расчёт без привязки S1/R1, S2/R2, S3/R3 к таймфреймам.")
-                append("\nКандидатов: ").append(candidates.size)
-                append(" | кластеров поддержки: ").append(clusterCounts["S"] ?: 0)
-                append(" | кластеров сопротивления: ").append(clusterCounts["R"] ?: 0)
-                append("\nИсточники кандидатов: ")
-                append(candidates.groupBy { it.source }.entries.joinToString("; ") { it.key + " — " + it.value.size })
-                append("\nКандидаты по периодам: ")
-                append(candidates.groupBy { it.frame }.entries.sortedBy { it.key }
-                    .joinToString("; ") { it.key + " — " + it.value.size })
-                append("\nЗагруженные свечи Binance: ")
-                append(timeframeCandles.entries.sortedBy { it.key }
-                    .joinToString("; ") { it.key + " — " + it.value.size }.ifBlank { "нет" })
-                append("\nДругие биржи: ").append(crossExchangeStatus)
-                val now = System.currentTimeMillis()
-                val bookAge = if (latestLiquidityUpdateAt > 0L) ((now - latestLiquidityUpdateAt) / 1000L).toString() + " сек." else "нет"
-                val marketAge = if (latestLiquidityMarketDataAt > 0L) ((now - latestLiquidityMarketDataAt) / 1000L).toString() + " сек." else "нет"
-                val flowAge = if (latestLiquidityFlowAt > 0L) ((now - latestLiquidityFlowAt) / 1000L).toString() + " сек." else "нет"
-                append("\nLiquidityMapper: стакан ").append(bookAge)
-                    .append("; рыночный поток ").append(marketAge)
-                    .append("; поток BUY/SELL ").append(flowAge)
-                    .append("; bid/ask зон ").append(latestBidBands.size).append("/").append(latestAskBands.size)
-                append("\nКонтекст LiquidityMapper (не создаёт цену уровня): OI бирж ")
-                    .append(latestLiquidityOiByVenue.size)
-                    .append("; ликвидации LONG/SHORT USD ")
-                    .append(formatPrice(latestLiquidityLiquidationLongUsd)).append("/")
-                    .append(formatPrice(latestLiquidityLiquidationShortUsd))
-                    .append("; поглощение BUY/SELL USD ")
-                    .append(formatPrice(latestLiquidityAbsorptionBuyUsd)).append("/")
-                    .append(formatPrice(latestLiquidityAbsorptionSellUsd))
-                    .append("; prints BUY/SELL USD ")
-                    .append(formatPrice(latestLiquidityPrintBuyUsd)).append("/")
-                    .append(formatPrice(latestLiquidityPrintSellUsd))
-                append("\nВыбранные зоны: ")
-                append(chosen.joinToString("; ") { (name, cluster) ->
-                    name + " " + formatPrice(cluster.price) + " (сигналов " + cluster.items.size +
-                        ", score " + String.format(Locale.US, "%.2f", cluster.score) + ")"
-                }.ifBlank { "пока нет достаточно подтверждённых зон" })
-                append("\nГлубина: S2/R2 от 2,5% от цены; S3/R3 от 10%; верхнего предела глубины нет.")
-            })
-        val calculatedStrengths = levelStrengths.toMap()
-        val stableLevels = stabilizePriceLevels(updatedLevels, previousStrengths, calculatedStrengths)
-        activePriceLevels = stableLevels
-        saveFrozenPriceLevels(stableLevels)
-        // Only the final lightweight view update returns to the main thread.
+                append("\nМодель уровней: внешние значения CoinLore — исходные ориентиры.")
+                append("\nБиржевые свечи и Pivot Points только уточняют внешнюю цену при совпадении в пределах 0,6%; самостоятельные уровни из них не создаются.")
+                append("\nФиксация: публикация раз в 60 минут; между публикациями уровни неподвижны.")
+                append("\nПроцентных ограничений расстояния между S1/S2/S3 и R1/R2/R3 нет.")
+                append("\nРыночных совпадений: ").append(marketPoints.size)
+                append("; другие биржи: ").append(crossExchangeStatus)
+                append("\nСтакан: bid/ask зон ").append(latestBidBands.size).append("/").append(latestAskBands.size)
+                append("\nВыбранные внешние уровни: ")
+                append(listOf("S1", "S2", "S3", "R1", "R2", "R3").joinToString("; ") {
+                    it + " " + formatPrice(values[it]) +
+                        (if (values[it] != null && externalValue(it) != null &&
+                            abs(values[it]!! - externalValue(it)!!) > 0.01) " (уточнён рынком)" else "")
+                })
+            }
+        )
+
+        if (!hasAnyPriceLevel(updated)) return
+        // Единственная точка публикации и фиксации новых уровней.
+        frozenPriceLevelsAt = now
+        activePriceLevels = updated
+        levelStrengths.toMap()
+        saveFrozenPriceLevels(updated)
         handler.post {
             if (!destroyed && selectedSymbol == "BTCUSDT") {
-                showSupportResistance(stableLevels)
+                showSupportResistance(updated)
             }
         }
     }
@@ -3078,6 +3083,7 @@ class MainActivity : Activity() {
                 val value = obj.optDouble(key, Double.NaN)
                 return value.takeIf { it.isFinite() && it > 0.0 }
             }
+            frozenPriceLevelsAt = obj.optLong("frozenAt", 0L).takeIf { it > 0L } ?: System.currentTimeMillis()
             PriceLevels(
                 s1 = number("s1"), s2 = number("s2"), s3 = number("s3"),
                 r1 = number("r1"), r2 = number("r2"), r3 = number("r3"),
@@ -3111,6 +3117,7 @@ class MainActivity : Activity() {
             putNumber("r2Low", levels.r2Low); putNumber("r2High", levels.r2High)
             putNumber("r3Low", levels.r3Low); putNumber("r3High", levels.r3High)
             obj.put("updatedAt", levels.updatedAt)
+            obj.put("frozenAt", frozenPriceLevelsAt.takeIf { it > 0L } ?: System.currentTimeMillis())
             preferences.edit().putString("frozen_btc_levels_v1", obj.toString()).apply()
         } catch (_: Exception) {
         }
