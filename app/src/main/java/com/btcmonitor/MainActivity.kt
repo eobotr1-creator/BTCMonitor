@@ -2860,7 +2860,7 @@ class MainActivity : Activity() {
 
     private fun parseFullSwingLevels(pageText: String, price: Double): PriceLevels {
         if (price <= 0.0) return PriceLevels()
-        val dateMatch = Regex("""Updated\\s+(\\d{1,2}\\s+[A-Za-z]+\\s+\\d{4})""", RegexOption.IGNORE_CASE).find(pageText)
+        val dateMatch = Regex("""Updated\s+(\d{1,2}\s+[A-Za-z]+\s+\d{4})""", RegexOption.IGNORE_CASE).find(pageText)
         val updatedAt = dateMatch?.groupValues?.get(1) ?: ""
         val timestamp = updatedAt.takeIf { it.isNotBlank() }?.let { parseCoinLoreTimestamp(it) }
         val now = System.currentTimeMillis()
@@ -2868,7 +2868,7 @@ class MainActivity : Activity() {
             return PriceLevels(updatedAt = updatedAt, sourceDiagnostics = "FullSwing: дата отсутствует/устарела — исключён")
         data class Candidate(val value: Double, val frame: String, val label: String)
         val candidates = mutableListOf<Candidate>()
-        val row = Regex("""(Daily|Weekly) from \\d{4}-\\d{2}-\\d{2}\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)""", RegexOption.IGNORE_CASE)
+        val row = Regex("(Daily|Weekly) from \\d{4}-\\d{2}-\\d{2}\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)", RegexOption.IGNORE_CASE)
         row.findAll(pageText).forEach { m ->
             val labels = listOf("S2", "S1", "Pivot", "R1", "R2")
             for (i in 0..4) {
