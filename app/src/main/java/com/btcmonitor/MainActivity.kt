@@ -227,6 +227,13 @@ class MainActivity : Activity() {
     private val forecastTimeframes = listOf("1m", "5m", "15m", "1h")
     private val forecastBarsAhead = listOf(15, 12, 16, 24)
 
+    // Persistent forecast journal and horizon-specific outcome calibration.
+    private val forecastLearningKey = "forecast_learning_v1"
+    private val forecastRecordThrottle = ConcurrentHashMap<String, Long>()
+    private val forecastHorizonMillis = listOf(
+        15L * 60_000L, 60L * 60_000L, 4L * 60L * 60_000L, 24L * 60L * 60_000L
+    )
+
     private val green = Color.rgb(0, 235, 90)
     private val red = Color.rgb(255, 35, 45)
     private val black = Color.BLACK
@@ -3260,6 +3267,7 @@ class MainActivity : Activity() {
         builder.append("Биржи стаканов: ").append(liquidityVenueDiagnostics).append("\n")
         builder.append("История свечей: Binance + ").append(crossExchangeStatus).append("\n")
         builder.append("Сигнал закрепления 1H/4H: ").append(confirmationStatusText).append("\n")
+        builder.append("\n").append(forecastLearningDiagnostics()).append("\n\n")
         builder.append("Методы подтверждения: Full Swing (свинги 2+2), Classic Pivot Points (по предыдущим закрытым дневным/недельным свечам).\n\n")
 
         names.forEach { name ->
@@ -3307,6 +3315,124 @@ class MainActivity : Activity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Color.rgb(0, 190, 160))
         }
         dialog.show()
+    }
+
+
+    private fun readForecastJournal(): JSONArray = try {
+        JSONArray(preferences.getString(forecastLearningKey, "[]") ?: "[]")
+    } catch (_: Exception) { JSONArray() }
+
+    private fun saveForecastJournal(journal: JSONArray) {
+        val trimmed = JSONArray()
+        val start = (journal.length() - 600).coerceAtLeast(0)
+        for (i in start until journal.length()) journal.optJSONObject(i)?.let { trimmed.put(it) }
+        preferences.edit().putString(forecastLearningKey, trimmed.toString()).apply()
+    }
+
+    private fun evaluatePendingForecasts() {
+        val journal = readForecastJournal()
+        if (journal.length() == 0 || currentPrice <= 0.0) return
+        val now = System.currentTimeMillis()
+        var changed = false
+        for (i in 0 until journal.length()) {
+            val item = journal.optJSONObject(i) ?: continue
+            if (item.optBoolean("evaluated", false) || item.optString("symbol") != selectedSymbol) continue
+            if (now < item.optLong("expiryAt", Long.MAX_VALUE)) continue
+            val support = item.optBoolean("support", false)
+            val low = item.optDouble("zoneLow", item.optDouble("level", 0.0))
+            val high = item.optDouble("zoneHigh", item.optDouble("level", 0.0))
+            if (low <= 0.0 || high <= 0.0) continue
+            val broke = if (support) currentPrice < low * 0.9985 else currentPrice > high * 1.0015
+            val bounced = if (support) currentPrice > high * 1.003 else currentPrice < low * 0.997
+            item.put("evaluated", true)
+            item.put("evaluatedAt", now)
+            item.put("outcomeBreak", if (broke xor bounced) broke else JSONObject.NULL)
+            item.put("outcomePrice", currentPrice)
+            changed = true
+        }
+        if (changed) saveForecastJournal(journal)
+    }
+
+    private fun calibratedProbability(raw: Double, horizonIndex: Int, support: Boolean): Double {
+        val journal = readForecastJournal()
+        var count = 0
+        var residualSum = 0.0
+        for (i in 0 until journal.length()) {
+            val item = journal.optJSONObject(i) ?: continue
+            if (!item.optBoolean("evaluated", false) ||
+                item.optString("symbol") != selectedSymbol ||
+                item.optInt("horizonIndex", -1) != horizonIndex ||
+                item.optBoolean("support", false) != support ||
+                item.isNull("outcomeBreak")) continue
+            val predicted = item.optDouble("probability", Double.NaN)
+            if (!predicted.isFinite()) continue
+            residualSum += (if (item.optBoolean("outcomeBreak")) 100.0 else 0.0) - predicted
+            count++
+        }
+        if (count < 8) return raw.coerceIn(1.0, 99.0)
+        val confidence = count.toDouble() / (count + 20.0)
+        val correction = ((residualSum / count) * confidence).coerceIn(-12.0, 12.0)
+        return (raw + correction).coerceIn(1.0, 99.0)
+    }
+
+    private fun recordForecast(
+        name: String, horizonIndex: Int, support: Boolean, level: Double,
+        zoneLow: Double?, zoneHigh: Double?, probability: Double
+    ) {
+        if (currentPrice <= 0.0 || !probability.isFinite()) return
+        val now = System.currentTimeMillis()
+        val horizon = forecastHorizonMillis.getOrNull(horizonIndex) ?: return
+        val key = "$selectedSymbol:$name:$horizonIndex"
+        val throttle = (horizon / 3L).coerceAtLeast(5L * 60_000L)
+        if (now - (forecastRecordThrottle[key] ?: 0L) < throttle) return
+        forecastRecordThrottle[key] = now
+        val low = zoneLow?.takeIf { it > 0.0 } ?: level
+        val high = zoneHigh?.takeIf { it >= low } ?: level
+        val journal = readForecastJournal()
+        journal.put(JSONObject().apply {
+            put("symbol", selectedSymbol)
+            put("name", name)
+            put("horizonIndex", horizonIndex)
+            put("support", support)
+            put("level", level)
+            put("zoneLow", low)
+            put("zoneHigh", high)
+            put("sourcePrice", currentPrice)
+            put("probability", probability)
+            put("createdAt", now)
+            put("expiryAt", now + horizon)
+            put("evaluated", false)
+        })
+        saveForecastJournal(journal)
+    }
+
+    private fun forecastLearningDiagnostics(): String {
+        val journal = readForecastJournal()
+        val lines = mutableListOf<String>()
+        forecastHorizons.forEachIndexed { index, label ->
+            var total = 0
+            var correct = 0
+            var neutral = 0
+            for (i in 0 until journal.length()) {
+                val item = journal.optJSONObject(i) ?: continue
+                if (item.optString("symbol") != selectedSymbol ||
+                    item.optInt("horizonIndex", -1) != index ||
+                    !item.optBoolean("evaluated", false)) continue
+                if (item.isNull("outcomeBreak")) { neutral++; continue }
+                total++
+                val predictedBreak = item.optDouble("probability", 50.0) >= 50.0
+                if (predictedBreak == item.optBoolean("outcomeBreak")) correct++
+            }
+            val accuracy = if (total > 0) "точность " + (correct * 100 / total) + "%" else "точность —"
+            lines += label + ": проверено " + total + ", " + accuracy + ", нейтральных " + neutral
+        }
+        val pending = (0 until journal.length()).count { i ->
+            val item = journal.optJSONObject(i)
+            item != null && item.optString("symbol") == selectedSymbol && !item.optBoolean("evaluated", false)
+        }
+        return "Самопроверка прогнозов (журнал хранится на телефоне):\n" +
+            lines.joinToString("\n") + "\nОжидают проверки: " + pending + ".\n" +
+            "Коррекция включается после 8 завершённых событий на каждый горизонт и тип уровня."
     }
 
     private fun calculateOrderBookBreakPressure(
@@ -3517,6 +3643,7 @@ class MainActivity : Activity() {
         if (destroyed || !::s1View.isInitialized) return
         activePriceLevels = levels
         lastProbabilityCalculationAt = System.currentTimeMillis()
+        evaluatePendingForecasts()
 
         setLevelText(s1View, "S1", levels.s1, green, levels.s1Low, levels.s1High)
         setLevelText(s2View, "S2", levels.s2, green, levels.s2Low, levels.s2High)
@@ -3546,9 +3673,13 @@ class MainActivity : Activity() {
                     "R2" -> levels.r2Low to levels.r2High
                     else -> levels.r3Low to levels.r3High
                 }
-                val probability = calculateDirectionalProbability(
+                val rawProbability = calculateDirectionalProbability(
                     levelPrice, support, index, levelStrengths[name], zone.first, zone.second
                 )
+                val probability = rawProbability?.let { calibratedProbability(it, index, support) }
+                if (probability != null && levelPrice != null) {
+                    recordForecast(name, index, support, levelPrice, zone.first, zone.second, probability)
+                }
                 percentages.getOrNull(index)?.apply {
                     text = probability?.let { "${it.toInt()}%" } ?: "—"
                     setTextColor(
