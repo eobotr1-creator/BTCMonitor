@@ -204,6 +204,8 @@ class MainActivity : Activity() {
     @Volatile private var latestLiquidityOiByVenue = mutableMapOf<String, Double>()
     @Volatile private var latestLiquidityOiChangePct = 0.0
     @Volatile private var latestLiquidityOiAt = 0L
+    private val latestLiquidityOiChangeByVenue = ConcurrentHashMap<String, Double>()
+    private val latestLiquidityOiAtByVenue = ConcurrentHashMap<String, Long>()
     @Volatile private var latestLiquidityLiquidationLongUsd = 0.0
     @Volatile private var latestLiquidityLiquidationShortUsd = 0.0
     @Volatile private var latestLiquidityLiquidationAt = 0L
@@ -2233,8 +2235,16 @@ class MainActivity : Activity() {
                     if (venue.isNotBlank() && base.isFinite() && base > 0.0) {
                         val previous = latestLiquidityOiByVenue[venue]
                         if (previous != null && previous > 0.0) {
-                            latestLiquidityOiChangePct =
+                            latestLiquidityOiChangeByVenue[venue] =
                                 ((base - previous) / previous * 100.0).coerceIn(-5.0, 5.0)
+                            latestLiquidityOiAtByVenue[venue] = now
+                            val freshChanges = latestLiquidityOiChangeByVenue.entries
+                                .filter { entry ->
+                                    now - (latestLiquidityOiAtByVenue[entry.key] ?: 0L) <= 120_000L
+                                }.map { it.value }
+                            if (freshChanges.isNotEmpty()) {
+                                latestLiquidityOiChangePct = freshChanges.average()
+                            }
                         }
                         latestLiquidityOiByVenue[venue] = base
                         latestLiquidityOiAt = now
@@ -3337,30 +3347,30 @@ class MainActivity : Activity() {
             if (!touched || touch.close <= 0.0) continue
 
             var outcome: Boolean? = null
+            var breakCloses = 0
+            var bounceCloses = 0
             val lastFutureIndex = minOf(history.lastIndex, i + barsAhead)
             for (j in i + 1..lastFutureIndex) {
                 val futureBar = history[j]
-                val broke = if (isSupport) {
-                    futureBar.low <= effectiveLow * (1.0 - breakDistance)
+                // Подтверждение требует двух закрытий подряд за границей.
+                // Тени свечей не превращают краткий прокол в подтверждённый пробой.
+                val beyondBreak = if (isSupport) {
+                    futureBar.close <= effectiveLow * (1.0 - breakDistance)
                 } else {
-                    futureBar.high >= effectiveHigh * (1.0 + breakDistance)
+                    futureBar.close >= effectiveHigh * (1.0 + breakDistance)
                 }
-                val bounced = if (isSupport) {
-                    futureBar.high >= effectiveHigh * (1.0 + bounceDistance)
+                val beyondBounce = if (isSupport) {
+                    futureBar.close >= effectiveHigh * (1.0 + bounceDistance)
                 } else {
-                    futureBar.low <= effectiveLow * (1.0 - bounceDistance)
+                    futureBar.close <= effectiveLow * (1.0 - bounceDistance)
                 }
-
-                // Не угадываем порядок событий внутри одной свечи.
-                if (broke && bounced) {
-                    outcome = null
-                    break
-                }
-                if (broke) {
+                breakCloses = if (beyondBreak) breakCloses + 1 else 0
+                bounceCloses = if (beyondBounce) bounceCloses + 1 else 0
+                if (breakCloses >= 2) {
                     outcome = true
                     break
                 }
-                if (bounced) {
+                if (bounceCloses >= 2) {
                     outcome = false
                     break
                 }
@@ -3411,7 +3421,8 @@ class MainActivity : Activity() {
             0 -> 5   // 5 минут на минутном графике
             1 -> 6   // 30 минут на 5m
             2 -> 4   // 1 час на 15m
-            else -> 3 // 3 часа на 1h
+            3 -> 3   // 3 часа на 1h
+            else -> 12 // 12 часов на 1h для горизонта 48 часов
         }
         if (history.size > momentumBars) {
             val reference = history[history.lastIndex - momentumBars].close
@@ -3437,7 +3448,8 @@ class MainActivity : Activity() {
             0 -> 30
             1 -> 24
             2 -> 16
-            else -> 12
+            3 -> 12
+            else -> 48
         }
         val recent = history.takeLast(volatilityBars)
         val recentVolatility = if (recent.size >= 2) {
