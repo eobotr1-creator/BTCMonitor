@@ -593,7 +593,8 @@ class MainActivity : Activity() {
         // Индикатор закрепления и диагностика находятся между графиком и таблицей.
         val sourceInfoRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(0, 0, dp(4), 0)
         }
         val confirmationLamp = TextView(this).apply {
             gravity = Gravity.CENTER
@@ -608,7 +609,7 @@ class MainActivity : Activity() {
             setOnClickListener { showLevelSourcesDialog() }
         }
         confirmationLampView = confirmationLamp
-        sourceInfoRow.addView(confirmationLamp, LinearLayout.LayoutParams(dp(34), dp(34)))
+        sourceInfoRow.addView(confirmationLamp, LinearLayout.LayoutParams(dp(24), dp(24)))
         sourceInfoRow.addView(View(this), LinearLayout.LayoutParams(dp(8), dp(1)))
         val sourceInfoButton = TextView(this).apply {
             text = "i"
