@@ -197,11 +197,18 @@ class MainActivity : Activity() {
     @Volatile private var latestLiquidityFlowAt = 0L
     @Volatile private var latestLiquidityPrintBuyUsd = 0.0
     @Volatile private var latestLiquidityPrintSellUsd = 0.0
+    @Volatile private var latestLiquidityPrintAt = 0L
     @Volatile private var latestLiquidityAbsorptionBuyUsd = 0.0
     @Volatile private var latestLiquidityAbsorptionSellUsd = 0.0
-    @Volatile private var latestLiquidityOiByVenue = mutableMapOf<String, Double>()
+    @Volatile private var latestLiquidityAbsorptionAt = 0L
+    private val latestLiquidityOiByVenue = ConcurrentHashMap<String, Double>()
+    @Volatile private var latestLiquidityOiChangePct = 0.0
+    @Volatile private var latestLiquidityOiAt = 0L
+    private val latestLiquidityOiChangeByVenue = ConcurrentHashMap<String, Double>()
+    private val latestLiquidityOiAtByVenue = ConcurrentHashMap<String, Long>()
     @Volatile private var latestLiquidityLiquidationLongUsd = 0.0
     @Volatile private var latestLiquidityLiquidationShortUsd = 0.0
+    @Volatile private var latestLiquidityLiquidationAt = 0L
     @Volatile private var latestLiquidityMarketDataAt = 0L
     private val liquidityBandFirstSeen = ConcurrentHashMap<String, Long>()
 
@@ -212,14 +219,20 @@ class MainActivity : Activity() {
     @Volatile private var coinLoreUpdatedAt = "—"
     @Volatile private var lastExternalConfirmationAt = 0L
     private val crossExchangeCandles = ConcurrentHashMap<String, ConcurrentHashMap<String, List<Candle>>>()
+    // Отдельная карта для прогнозов: не участвует в расчёте S/R и подтверждениях уровней.
+    private val forecastExchangeCandles = ConcurrentHashMap<String, ConcurrentHashMap<String, List<Candle>>>()
+    private var forecastLearningRecordsCache: JSONArray? = null
     @Volatile private var crossExchangeStatus = "Ожидание Bybit и OKX"
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
     private val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
-    private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа")
-    // Каждый горизонт использует собственный набор свечей Binance:
-    // 1m -> 15m; 5m -> 1h; 15m -> 4h; 1h -> 24h.
-    private val forecastTimeframes = listOf("1m", "5m", "15m", "1h")
-    private val forecastBarsAhead = listOf(15, 12, 16, 24)
+    private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа", "48 часов")
+    // Отдельный таймфрейм и горизонт для каждого прогноза.
+    private val forecastTimeframes = listOf("1m", "5m", "15m", "1h", "1h")
+    private val forecastBarsAhead = listOf(15, 12, 16, 24, 48)
+    private val forecastHorizonMillis = listOf(
+        15L * 60_000L, 60L * 60_000L, 4L * 60L * 60_000L,
+        24L * 60L * 60_000L, 48L * 60L * 60_000L
+    )
 
     private val green = Color.rgb(0, 235, 90)
     private val red = Color.rgb(255, 35, 45)
@@ -584,33 +597,6 @@ class MainActivity : Activity() {
             setBackgroundColor(black)
             setPadding(0, 0, 0, dp(2))
         }
-        // Кнопка источников над таблицей.
-        val sourceInfoRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        sourceInfoRow.addView(View(this), LinearLayout.LayoutParams(0, dp(26), 1f))
-        val sourceInfoButton = TextView(this).apply {
-            text = "i"
-            textSize = 13f
-            setTextColor(white)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.TRANSPARENT)
-                setStroke(dp(1), Color.WHITE)
-            }
-            isClickable = true
-            isFocusable = true
-            contentDescription = "Источники и подтверждения ценовых уровней"
-            setOnClickListener { showLevelSourcesDialog() }
-        }
-        sourceInfoRow.addView(sourceInfoButton, LinearLayout.LayoutParams(dp(24), dp(24)))
-        // Сжатые строки освобождают место; весь выигрыш добавлен над R1.
-        // Нижняя граница панели остаётся прежней, поэтому S3 не сдвигается.
-        levelsPanel.addView(sourceInfoRow, LinearLayout.LayoutParams(-1, dp(26)))
-
         fun makeLevelRow(
             name: String,
             labelColor: Int,
@@ -1619,6 +1605,7 @@ class MainActivity : Activity() {
             levelCandles.clear()
             timeframeCandles.clear()
             crossExchangeCandles.clear()
+            forecastExchangeCandles.clear()
             return
         }
 
@@ -1628,7 +1615,9 @@ class MainActivity : Activity() {
         timeframeCandles.clear()
         levelCandles.clear()
         crossExchangeCandles.clear()
+        forecastExchangeCandles.clear()
         fetchCrossExchangeCandles(symbol)
+        fetchForecastExchangeCandles(symbol)
 
         // Загружаем полный набор историй для единого расчёта рыночной структуры.
         // Ни один конкретный таймфрейм не закреплён за S1/S2/S3 или R1/R2/R3.
@@ -1735,28 +1724,23 @@ class MainActivity : Activity() {
         val completed = java.util.concurrent.atomic.AtomicInteger(0)
         feeds.forEach { (venue, prefix, intervals) ->
             intervals.forEach { interval ->
-                val url = if (venue == "Bybit") prefix + interval + "&limit=200" else prefix + interval + "&limit=200"
+                val url = prefix + interval + "&limit=200"
                 val request = Request.Builder().url(url).header("User-Agent", "BTCMonitor/2.3").build()
                 client.newCall(request).enqueue(object : Callback {
                     override fun onFailure(call: Call, e: java.io.IOException) {
                         failed.incrementAndGet()
-                        if (completed.incrementAndGet() == total) crossExchangeStatus =
-                            "Bybit/OKX: " + (total - failed.get()) + "/" + total + " наборов"
+                        if (completed.incrementAndGet() == total) {
+                            crossExchangeStatus = "Bybit/OKX: " + (total - failed.get()) + "/$total наборов"
+                        }
                     }
                     override fun onResponse(call: Call, response: Response) {
                         try {
                             response.use {
-                                if (!it.isSuccessful) {
-                                    failed.incrementAndGet()
-                                    return
-                                }
+                                if (!it.isSuccessful) { failed.incrementAndGet(); return }
                                 val root = JSONObject(it.body?.string() ?: return)
                                 val rows = if (venue == "Bybit") root.optJSONObject("result")?.optJSONArray("list")
                                     else root.optJSONArray("data")
-                                if (rows == null) {
-                                    failed.incrementAndGet()
-                                    return
-                                }
+                                if (rows == null) { failed.incrementAndGet(); return }
                                 val loaded = mutableListOf<Candle>()
                                 for (i in 0 until rows.length()) {
                                     val row = rows.optJSONArray(i) ?: continue
@@ -1789,12 +1773,112 @@ class MainActivity : Activity() {
                             failed.incrementAndGet()
                         } finally {
                             if (completed.incrementAndGet() == total) {
-                                crossExchangeStatus = "Bybit/OKX: " + (total - failed.get()) + "/" + total + " наборов"
+                                crossExchangeStatus = "Bybit/OKX: " + (total - failed.get()) + "/$total наборов"
                             }
                         }
                     }
                 })
             }
+        }
+    }
+
+    /**
+     * Отдельные короткие свечи Bybit, OKX и Coinbase используются только
+     * для прогнозных процентов. Они не попадают в карту подтверждений уровней.
+     */
+    private fun fetchForecastExchangeCandles(symbol: String) {
+        if (symbol != "BTCUSDT") return
+        val feeds = listOf(
+            Triple("Bybit", "https://api.bybit.com/v5/market/kline?category=spot&symbol=$symbol&interval=", listOf("1", "5", "15", "60")),
+            Triple("OKX", "https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT&bar=", listOf("1m", "5m", "15m", "1H"))
+        )
+        feeds.forEach { (venue, prefix, intervals) ->
+            intervals.forEach { interval ->
+                val request = Request.Builder().url(prefix + interval + "&limit=200")
+                    .header("User-Agent", "BTCMonitor/2.3").build()
+                client.newCall(request).enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: java.io.IOException) {}
+                    override fun onResponse(call: Call, response: Response) {
+                        response.use {
+                            if (!it.isSuccessful) return
+                            try {
+                                val root = JSONObject(it.body?.string() ?: return)
+                                val rows = if (venue == "Bybit") root.optJSONObject("result")?.optJSONArray("list")
+                                    else root.optJSONArray("data")
+                                if (rows == null) return
+                                val loaded = mutableListOf<Candle>()
+                                for (i in 0 until rows.length()) {
+                                    val row = rows.optJSONArray(i) ?: continue
+                                    if (row.length() < 6) continue
+                                    loaded.add(Candle(
+                                        row.getString(0).toLong(),
+                                        row.getString(1).toDouble(),
+                                        row.getString(2).toDouble(),
+                                        row.getString(3).toDouble(),
+                                        row.getString(4).toDouble(),
+                                        row.getString(5).toDouble()
+                                    ))
+                                }
+                                val frame = when (interval) {
+                                    "1", "1m" -> "1m"
+                                    "5", "5m" -> "5m"
+                                    "15", "15m" -> "15m"
+                                    "60", "1H" -> "1h"
+                                    else -> return
+                                }
+                                if (loaded.size >= 20) {
+                                    handler.post {
+                                        if (!destroyed && selectedSymbol == symbol) {
+                                            forecastExchangeCandles.getOrPut(venue) { ConcurrentHashMap() }[frame] =
+                                                loaded.sortedBy { candle -> candle.time }
+                                        }
+                                    }
+                                }
+                            } catch (_: Exception) {}
+                        }
+                    }
+                })
+            }
+        }
+
+        // Coinbase Exchange API: свечи BTC-USD; направление процентного движения
+        // сопоставимо с BTC-USDT. Эти данные используются только в прогнозе.
+        listOf("60" to "1m", "300" to "5m", "900" to "15m", "3600" to "1h").forEach { (seconds, frame) ->
+            val request = Request.Builder()
+                .url("https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=$seconds")
+                .header("User-Agent", "BTCMonitor/2.3").build()
+            client.newCall(request).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: java.io.IOException) {}
+                override fun onResponse(call: Call, response: Response) {
+                    response.use {
+                        if (!it.isSuccessful) return
+                        try {
+                            val rows = JSONArray(it.body?.string() ?: return)
+                            val loaded = mutableListOf<Candle>()
+                            for (i in 0 until rows.length()) {
+                                val row = rows.optJSONArray(i) ?: continue
+                                if (row.length() < 6) continue
+                                loaded.add(Candle(
+                                    row.getLong(0) * 1000L,
+                                    row.getDouble(3),
+                                    row.getDouble(2),
+                                    row.getDouble(1),
+                                    row.getDouble(4),
+                                    row.getDouble(5)
+                                ))
+                            }
+                            if (loaded.size >= 20) {
+                                handler.post {
+                                    if (!destroyed && selectedSymbol == symbol) {
+                                        forecastExchangeCandles.getOrPut("Coinbase") { ConcurrentHashMap() }[frame] =
+                                            loaded.sortedBy { candle -> candle.time }
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+            })
         }
     }
 
@@ -2207,6 +2291,7 @@ class MainActivity : Activity() {
                     }
                     latestLiquidityPrintBuyUsd = buy
                     latestLiquidityPrintSellUsd = sell
+                    latestLiquidityPrintAt = now
                 }
                 "liquidations" -> {
                     val rows = payload as? JSONArray ?: return
@@ -2220,6 +2305,7 @@ class MainActivity : Activity() {
                     }
                     latestLiquidityLiquidationLongUsd = longs
                     latestLiquidityLiquidationShortUsd = shorts
+                    latestLiquidityLiquidationAt = now
                 }
                 "absorption" -> {
                     val obj = payload as? JSONObject ?: return
@@ -2238,6 +2324,7 @@ class MainActivity : Activity() {
                     }
                     latestLiquidityAbsorptionBuyUsd = buy
                     latestLiquidityAbsorptionSellUsd = sell
+                    latestLiquidityAbsorptionAt = now
                 }
                 "oi" -> {
                     val obj = payload as? JSONObject ?: return
@@ -2246,6 +2333,23 @@ class MainActivity : Activity() {
                     val reading = obj.optJSONObject("reading") ?: return
                     val base = reading.optDouble("base", Double.NaN)
                     if (venue.isNotBlank() && base.isFinite() && base > 0.0) {
+                        val previous = latestLiquidityOiByVenue[venue]
+                        if (previous != null && previous > 0.0) {
+                            latestLiquidityOiChangeByVenue[venue] =
+                                ((base - previous) / previous * 100.0).coerceIn(-5.0, 5.0)
+                            latestLiquidityOiAtByVenue[venue] = now
+                            val freshChanges = latestLiquidityOiChangeByVenue.entries
+                                .filter { entry ->
+                                    now - (latestLiquidityOiAtByVenue[entry.key] ?: 0L) <= 120_000L
+                                }.map { it.value }
+                            if (freshChanges.isNotEmpty()) {
+                                latestLiquidityOiChangePct = freshChanges.average()
+                                latestLiquidityOiAt = now
+                            } else {
+                                latestLiquidityOiChangePct = 0.0
+                                latestLiquidityOiAt = 0L
+                            }
+                        }
                         latestLiquidityOiByVenue[venue] = base
                     }
                 }
@@ -2262,6 +2366,7 @@ class MainActivity : Activity() {
                     if (total > 0.0 && latestLiquidityPrintBuyUsd + latestLiquidityPrintSellUsd <= 0.0) {
                         latestLiquidityPrintBuyUsd = total * 0.5
                         latestLiquidityPrintSellUsd = total * 0.5
+                        latestLiquidityPrintAt = now
                     }
                 }
             }
@@ -3212,6 +3317,100 @@ class MainActivity : Activity() {
         return (1.0 - absorption).coerceIn(0.0, 1.0)
     }
 
+    /**
+     * Общая вероятность роста BTC для каждого горизонта.
+     * Использует только историю собственного горизонта и свежие сигналы;
+     * устаревшие потоки не участвуют в оценке.
+     */
+    private fun calculateMarketDirectionProbability(horizonIndex: Int): Double? {
+        if (selectedSymbol != "BTCUSDT") return null
+        val timeframe = forecastTimeframes.getOrNull(horizonIndex) ?: return null
+        val barsAhead = forecastBarsAhead.getOrNull(horizonIndex) ?: return null
+        val history = timeframeCandles[timeframe]?.toList() ?: return null
+        if (history.size <= barsAhead + 30) return null
+
+        // Неперекрывающиеся исторические окна уменьшают зависимость выборки.
+        fun historicalRate(data: List<Candle>): Pair<Double, Int>? {
+            if (data.size <= barsAhead + 5) return null
+            val start = (data.size - 960 - barsAhead).coerceAtLeast(0)
+            var up = 0
+            var valid = 0
+            var i = start
+            while (i < data.size - barsAhead) {
+                val from = data[i].close
+                val to = data[i + barsAhead].close
+                if (from > 0.0 && to > 0.0) {
+                    if (to > from) up++
+                    valid++
+                }
+                i += barsAhead
+            }
+            return if (valid >= 5) (up.toDouble() / valid * 100.0) to valid else null
+        }
+
+        val binanceRate = historicalRate(history) ?: return null
+        val otherExchangeRates = forecastExchangeCandles.values.mapNotNull { venueFrames ->
+            historicalRate(venueFrames[timeframe] ?: emptyList())
+        }
+        val exchangeRate = otherExchangeRates.takeIf { it.isNotEmpty() }
+            ?.map { it.first }?.average()
+        val combinedHistorical = if (exchangeRate != null) {
+            binanceRate.first * 0.60 + exchangeRate * 0.40
+        } else binanceRate.first
+        val combinedSamples = binanceRate.second +
+            otherExchangeRates.sumOf { it.second }.coerceAtMost(binanceRate.second * 2)
+        val sampleConfidence = (combinedSamples.toDouble() /
+            (combinedSamples + 80.0)).coerceIn(0.0, 0.75)
+        var probability = 50.0 + (combinedHistorical - 50.0) * sampleConfidence
+
+        val momentumBars = when (horizonIndex) {
+            0 -> 5
+            1 -> 6
+            2 -> 4
+            3 -> 3
+            else -> 12
+        }
+        if (history.size > momentumBars) {
+            val reference = history[history.lastIndex - momentumBars].close
+            val latest = history.last().close
+            if (reference > 0.0 && latest > 0.0) {
+                val momentumPct = (latest - reference) / reference * 100.0
+                probability += momentumPct.coerceIn(-1.5, 1.5) * 4.0
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        if (now - latestLiquidityFlowAt <= 30_000L) {
+            val total = latestLiquidityFlowBuyUsd + latestLiquidityFlowSellUsd
+            if (total > 0.0) probability += ((latestLiquidityFlowBuyUsd - latestLiquidityFlowSellUsd) / total).coerceIn(-1.0, 1.0) * 6.0
+        }
+        if (now - latestLiquidityPrintAt <= 15_000L) {
+            val total = latestLiquidityPrintBuyUsd + latestLiquidityPrintSellUsd
+            if (total > 0.0) probability += ((latestLiquidityPrintBuyUsd - latestLiquidityPrintSellUsd) / total).coerceIn(-1.0, 1.0) * 5.0
+        }
+        if (now - latestLiquidityAbsorptionAt <= 30_000L) {
+            val total = latestLiquidityAbsorptionBuyUsd + latestLiquidityAbsorptionSellUsd
+            if (total > 0.0) probability += ((latestLiquidityAbsorptionBuyUsd - latestLiquidityAbsorptionSellUsd) / total).coerceIn(-1.0, 1.0) * 3.0
+        }
+        if (now - latestLiquidityLiquidationAt <= 60_000L) {
+            val total = latestLiquidityLiquidationLongUsd + latestLiquidityLiquidationShortUsd
+            if (total > 0.0) probability += ((latestLiquidityLiquidationShortUsd - latestLiquidityLiquidationLongUsd) / total).coerceIn(-1.0, 1.0) * 3.0
+        }
+        if (now - latestLiquidityOiAt <= 120_000L && abs(latestLiquidityOiChangePct) >= 0.02) {
+            val latest = history.last().close
+            val reference = history.getOrNull(history.lastIndex - momentumBars)?.close ?: latest
+            val priceDirection = if (latest >= reference) 1.0 else -1.0
+            if (latestLiquidityOiChangePct > 0.0) probability += priceDirection * min(2.0, latestLiquidityOiChangePct * 0.8)
+        }
+        if (now - latestLiquidityUpdateAt <= 30_000L) {
+            val bidUsd = latestBidBands.sumOf { it.usd }
+            val askUsd = latestAskBands.sumOf { it.usd }
+            val total = bidUsd + askUsd
+            if (total > 0.0) probability += ((bidUsd - askUsd) / total).coerceIn(-1.0, 1.0) * 5.0
+        }
+        return probability.coerceIn(5.0, 95.0)
+    }
+
     private fun calculateDirectionalProbability(
         levelPrice: Double?,
         isSupport: Boolean,
@@ -3251,30 +3450,30 @@ class MainActivity : Activity() {
             if (!touched || touch.close <= 0.0) continue
 
             var outcome: Boolean? = null
+            var breakCloses = 0
+            var bounceCloses = 0
             val lastFutureIndex = minOf(history.lastIndex, i + barsAhead)
             for (j in i + 1..lastFutureIndex) {
                 val futureBar = history[j]
-                val broke = if (isSupport) {
-                    futureBar.low <= effectiveLow * (1.0 - breakDistance)
+                // Подтверждение требует двух закрытий подряд за границей.
+                // Тени свечей не превращают краткий прокол в подтверждённый пробой.
+                val beyondBreak = if (isSupport) {
+                    futureBar.close <= effectiveLow * (1.0 - breakDistance)
                 } else {
-                    futureBar.high >= effectiveHigh * (1.0 + breakDistance)
+                    futureBar.close >= effectiveHigh * (1.0 + breakDistance)
                 }
-                val bounced = if (isSupport) {
-                    futureBar.high >= effectiveHigh * (1.0 + bounceDistance)
+                val beyondBounce = if (isSupport) {
+                    futureBar.close >= effectiveHigh * (1.0 + bounceDistance)
                 } else {
-                    futureBar.low <= effectiveLow * (1.0 - bounceDistance)
+                    futureBar.close <= effectiveLow * (1.0 - bounceDistance)
                 }
-
-                // Не угадываем порядок событий внутри одной свечи.
-                if (broke && bounced) {
-                    outcome = null
-                    break
-                }
-                if (broke) {
+                breakCloses = if (beyondBreak) breakCloses + 1 else 0
+                bounceCloses = if (beyondBounce) bounceCloses + 1 else 0
+                if (breakCloses >= 2) {
                     outcome = true
                     break
                 }
-                if (bounced) {
+                if (bounceCloses >= 2) {
                     outcome = false
                     break
                 }
@@ -3325,7 +3524,8 @@ class MainActivity : Activity() {
             0 -> 5   // 5 минут на минутном графике
             1 -> 6   // 30 минут на 5m
             2 -> 4   // 1 час на 15m
-            else -> 3 // 3 часа на 1h
+            3 -> 3   // 3 часа на 1h
+            else -> 12 // 12 часов на 1h для горизонта 48 часов
         }
         if (history.size > momentumBars) {
             val reference = history[history.lastIndex - momentumBars].close
@@ -3337,12 +3537,22 @@ class MainActivity : Activity() {
             }
         }
 
+        // Общий рыночный прогноз служит дополнительным подтверждением,
+        // но не заменяет индивидуальную статистику конкретного уровня.
+        val marketUpProbability = calculateMarketDirectionProbability(horizonIndex)
+        if (marketUpProbability != null) {
+            val levelDirectionProbability = if (isSupport) 100.0 - marketUpProbability
+                else marketUpProbability
+            probability = probability * 0.88 + levelDirectionProbability * 0.12
+        }
+
         // Волатильность также берётся из собственного таймфрейма прогноза.
         val volatilityBars = when (horizonIndex) {
             0 -> 30
             1 -> 24
             2 -> 16
-            else -> 12
+            3 -> 12
+            else -> 48
         }
         val recent = history.takeLast(volatilityBars)
         val recentVolatility = if (recent.size >= 2) {
@@ -3365,12 +3575,129 @@ class MainActivity : Activity() {
         return probability.coerceIn(1.0, 99.0)
     }
 
+    private fun loadForecastLearningRecords(): JSONArray {
+        forecastLearningRecordsCache?.let { return it }
+        val loaded = try {
+            JSONArray(preferences.getString("forecast_learning_records_v1", "[]") ?: "[]")
+        } catch (_: Exception) {
+            JSONArray()
+        }
+        forecastLearningRecordsCache = loaded
+        return loaded
+    }
+
+    // Подтверждённый пробой — два последовательных закрытия за границей зоны.
+    // Один прокол тенью свечи не считается успешным пробитием.
+    private fun validateForecastLearningRecords() {
+        if (selectedSymbol != "BTCUSDT") return
+        val records = loadForecastLearningRecords()
+        var changed = false
+        val now = System.currentTimeMillis()
+        for (i in 0 until records.length()) {
+            val record = records.optJSONObject(i) ?: continue
+            if (record.has("outcome") && !record.isNull("outcome")) continue
+            val index = record.optInt("horizonIndex", -1)
+            val timeframe = forecastTimeframes.getOrNull(index) ?: continue
+            val horizonMs = forecastHorizonMillis.getOrNull(index) ?: continue
+            val startAt = record.optLong("createdAt", 0L)
+            val targetAt = startAt + horizonMs
+            if (startAt <= 0L || now < targetAt) continue
+            val history = timeframeCandles[timeframe]?.toList() ?: continue
+            val intervalMs = when (timeframe) {
+                "1m" -> 60_000L
+                "5m" -> 300_000L
+                "15m" -> 900_000L
+                else -> 3_600_000L
+            }
+            if (history.isEmpty() || history.first().time > startAt + intervalMs ||
+                history.last().time < targetAt) continue
+            val support = record.optBoolean("isSupport", false)
+            val boundary = if (support) {
+                record.optDouble("zoneLow", record.optDouble("levelPrice", 0.0)) * 0.9985
+            } else {
+                record.optDouble("zoneHigh", record.optDouble("levelPrice", 0.0)) * 1.0015
+            }
+            if (!boundary.isFinite() || boundary <= 0.0) continue
+            var consecutive = 0
+            var broke = false
+            for (candle in history) {
+                // Учитываем только свечи, которые полностью закрылись внутри горизонта.
+                if (candle.time <= startAt || candle.time + intervalMs > targetAt) continue
+                val beyond = if (support) candle.close <= boundary else candle.close >= boundary
+                consecutive = if (beyond) consecutive + 1 else 0
+                if (consecutive >= 2) { broke = true; break }
+            }
+            record.put("outcome", broke)
+            record.put("validatedAt", now)
+            changed = true
+        }
+        if (changed) {
+            val trimmed = JSONArray()
+            val start = (records.length() - 1500).coerceAtLeast(0)
+            for (i in start until records.length()) trimmed.put(records.getJSONObject(i))
+            forecastLearningRecordsCache = trimmed
+            preferences.edit().putString("forecast_learning_records_v1", trimmed.toString()).apply()
+        }
+    }
+
+    private fun recordForecastForLearning(
+        levelName: String, horizonIndex: Int, levelPrice: Double?, isSupport: Boolean,
+        zoneLow: Double?, zoneHigh: Double?, rawProbability: Double?
+    ) {
+        if (selectedSymbol != "BTCUSDT" || currentPrice <= 0.0 || rawProbability == null) return
+        val horizonMs = forecastHorizonMillis.getOrNull(horizonIndex) ?: return
+        val level = levelPrice?.takeIf { it.isFinite() && it > 0.0 } ?: return
+        val key = "forecast_last_saved_${levelName}_${horizonIndex}"
+        val now = System.currentTimeMillis()
+        val lastSaved = preferences.getLong(key, 0L)
+        if (lastSaved > 0L && now - lastSaved < horizonMs) return
+        val records = loadForecastLearningRecords()
+        records.put(JSONObject().apply {
+            put("createdAt", now)
+            put("horizonIndex", horizonIndex)
+            put("levelName", levelName)
+            put("levelPrice", level)
+            put("isSupport", isSupport)
+            put("zoneLow", zoneLow ?: level)
+            put("zoneHigh", zoneHigh ?: level)
+            put("entryPrice", currentPrice)
+            put("rawProbability", rawProbability.coerceIn(1.0, 99.0))
+        })
+        val trimmed = JSONArray()
+        val start = (records.length() - 1500).coerceAtLeast(0)
+        for (i in start until records.length()) trimmed.put(records.getJSONObject(i))
+        forecastLearningRecordsCache = trimmed
+        preferences.edit().putString("forecast_learning_records_v1", trimmed.toString())
+            .putLong(key, now).apply()
+    }
+
+    // Автокалибровка включается только после 30 проверенных прогнозов
+    // близкого диапазона для того же горизонта и типа уровня.
+    private fun calibrateForecastProbability(raw: Double, horizonIndex: Int, isSupport: Boolean): Double {
+        val records = loadForecastLearningRecords()
+        val matches = mutableListOf<JSONObject>()
+        for (i in 0 until records.length()) {
+            val r = records.optJSONObject(i) ?: continue
+            if (!r.has("outcome") || r.isNull("outcome")) continue
+            if (r.optInt("horizonIndex", -1) != horizonIndex ||
+                r.optBoolean("isSupport", false) != isSupport) continue
+            val p = r.optDouble("rawProbability", Double.NaN)
+            if (p.isFinite() && abs(p - raw) <= 10.0) matches.add(r)
+        }
+        val sample = matches.takeLast(200)
+        if (sample.size < 30) return raw.coerceIn(1.0, 99.0)
+        val breaks = sample.count { it.optBoolean("outcome", false) }
+        val empirical = (breaks + 5.0) / (sample.size + 10.0) * 100.0
+        return (raw * 0.30 + empirical * 0.70).coerceIn(1.0, 99.0)
+    }
+
     private fun showSupportResistance(
         levels: PriceLevels
     ) {
         if (destroyed || !::s1View.isInitialized) return
         activePriceLevels = levels
         lastProbabilityCalculationAt = System.currentTimeMillis()
+        validateForecastLearningRecords()
 
         setLevelText(s1View, "S1", levels.s1, green, levels.s1Low, levels.s1High)
         setLevelText(s2View, "S2", levels.s2, green, levels.s2Low, levels.s2High)
@@ -3403,14 +3730,20 @@ class MainActivity : Activity() {
                 val probability = calculateDirectionalProbability(
                     levelPrice, support, index, levelStrengths[name], zone.first, zone.second
                 )
+                recordForecastForLearning(
+                    name, index, levelPrice, support, zone.first, zone.second, probability
+                )
+                val displayedProbability = probability?.let {
+                    calibrateForecastProbability(it, index, support)
+                }
                 percentages.getOrNull(index)?.apply {
-                    text = probability?.let { "${it.toInt()}%" } ?: "—"
+                    text = displayedProbability?.let { "${it.toInt()}%" } ?: "—"
                     setTextColor(
-                        if (probability == null) Color.LTGRAY
+                        if (displayedProbability == null) Color.LTGRAY
                         else if (support) red else green
                     )
                 }
-                bars.getOrNull(index)?.setProbability(probability?.toFloat())
+                bars.getOrNull(index)?.setProbability(displayedProbability?.toFloat())
             }
         }
 
