@@ -3125,7 +3125,7 @@ class MainActivity : Activity() {
             zones[name] = low to high
 
             val marketSources = matching.map { it.source }.distinct()
-            val sourceList = (listOf("CoinLore") + marketSources).distinct()
+            val sourceList = (externalEvidence.sources.ifEmpty { listOf("Внешний источник") } + marketSources).distinct()
             val marketDetails = matching.groupBy { it.source + " " + it.frame }
                 .entries.joinToString("\n") { entry ->
                     entry.key + ": " + entry.value.joinToString("; ") {
@@ -3133,7 +3133,7 @@ class MainActivity : Activity() {
                     }
                 }
             val details = buildString {
-                append(externalEvidence.details.ifBlank { "Внешний уровень CoinLore" })
+                append(externalEvidence.details.ifBlank { "Внешний аналитический уровень" })
                 if (marketDetails.isNotBlank()) {
                     append("\nБиржевая проверка и уточнение:\n").append(marketDetails)
                 } else {
