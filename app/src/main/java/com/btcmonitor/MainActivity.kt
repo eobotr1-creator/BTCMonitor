@@ -220,7 +220,6 @@ class MainActivity : Activity() {
     @Volatile private var crossExchangeStatus = "Ожидание Bybit и OKX"
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
     private val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
-    private val marketDirectionViews = mutableListOf<TextView>()
     private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа")
     // Каждый горизонт использует собственный набор свечей Binance:
     // 1m -> 15m; 5m -> 1h; 15m -> 4h; 1h -> 24h.
@@ -590,48 +589,6 @@ class MainActivity : Activity() {
             setBackgroundColor(black)
             setPadding(0, 0, 0, dp(2))
         }
-        // Кнопка источников над таблицей.
-        val sourceInfoRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        marketDirectionViews.clear()
-        forecastHorizons.forEachIndexed { index, horizon ->
-            val directionView = TextView(this).apply {
-                text = "$horizon ↑— ↓—"
-                textSize = 8.2f
-                setTextColor(Color.LTGRAY)
-                gravity = Gravity.CENTER
-                setSingleLine(true)
-                includeFontPadding = false
-            }
-            sourceInfoRow.addView(
-                directionView,
-                LinearLayout.LayoutParams(0, dp(26), 1f)
-            )
-            marketDirectionViews.add(directionView)
-        }
-        val sourceInfoButton = TextView(this).apply {
-            text = "i"
-            textSize = 13f
-            setTextColor(white)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.TRANSPARENT)
-                setStroke(dp(1), Color.WHITE)
-            }
-            isClickable = true
-            isFocusable = true
-            contentDescription = "Источники и подтверждения ценовых уровней"
-            setOnClickListener { showLevelSourcesDialog() }
-        }
-        sourceInfoRow.addView(sourceInfoButton, LinearLayout.LayoutParams(dp(24), dp(24)))
-        // Сжатые строки освобождают место; весь выигрыш добавлен над R1.
-        // Нижняя граница панели остаётся прежней, поэтому S3 не сдвигается.
-        levelsPanel.addView(sourceInfoRow, LinearLayout.LayoutParams(-1, dp(26)))
-
         fun makeLevelRow(
             name: String,
             labelColor: Int,
@@ -3521,25 +3478,6 @@ class MainActivity : Activity() {
             "S1" to true, "S2" to true, "S3" to true,
             "R1" to false, "R2" to false, "R3" to false
         )
-        for (index in forecastHorizons.indices) {
-            val upProbability = calculateMarketDirectionProbability(index)
-            marketDirectionViews.getOrNull(index)?.apply {
-                text = if (upProbability == null) {
-                    "${forecastHorizons[index]} ↑— ↓—"
-                } else {
-                    "${forecastHorizons[index]} ↑${upProbability.toInt()}% ↓${(100.0 - upProbability).toInt()}%"
-                }
-                setTextColor(
-                    when {
-                        upProbability == null -> Color.LTGRAY
-                        upProbability >= 55.0 -> green
-                        upProbability <= 45.0 -> red
-                        else -> Color.LTGRAY
-                    }
-                )
-            }
-        }
-
         for ((name, levelPrice) in levelPrices) {
             val support = levelIsSupport[name] ?: continue
             val percentages = forecastPercentViews[name] ?: continue
