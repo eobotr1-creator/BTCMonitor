@@ -7,6 +7,7 @@ on:
     branches:
       - main
       - performance/async-liquidity-processing
+      - audit/fix-forecast-data-integrity
 
 jobs:
   build:
