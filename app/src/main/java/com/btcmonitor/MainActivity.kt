@@ -691,7 +691,7 @@ class MainActivity : Activity() {
                     setSingleLine(true)
                     includeFontPadding = false
                     // Чуть приподнимаем значения, чтобы они не касались полоски.
-                    translationY = -dp(2).toFloat()
+                    translationY = -dp(4).toFloat()
                 }
 
                 val bar = ProbabilityBarView(
