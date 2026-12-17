@@ -747,10 +747,10 @@ class MainActivity : Activity() {
         val s3Item = makeLevelRow("S3", green, red, green); s3View = s3Item.second
 
         listOf(r1Item, r2Item, r3Item, s1Item, s2Item, s3Item).forEachIndexed { index, item ->
-            // Добавляем 4dp между соседними уровнями внутри каждой группы:
-            // R1–R2, R2–R3 и S1–S2, S2–S3. Между группами зазор не меняем.
+            // Равномерный зазор 4dp между всеми соседними строками:
+            // R1–R2, R2–R3, R3–S1, S1–S2 и S2–S3.
             val rowParams = LinearLayout.LayoutParams(-1, dp(40))
-            if (index == 0 || index == 1 || index == 3 || index == 4) {
+            if (index < 5) {
                 rowParams.bottomMargin = dp(4)
             }
             levelsPanel.addView(item.first, rowParams)
