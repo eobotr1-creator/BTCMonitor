@@ -232,6 +232,7 @@ class MainActivity : Activity() {
     // v2 uses closed-candle first-event outcomes; do not mix old end-price labels.
     // The v1 journal remains stored on-device but is no longer used for calibration.
     private val forecastLearningKey = "forecast_learning_v2"
+    private val reachLearningKey = "forecast_reach_learning_v1"
     private val forecastRecordThrottle = ConcurrentHashMap<String, Long>()
     private val forecastHorizonMillis = listOf(
         15L * 60_000L, 60L * 60_000L, 4L * 60L * 60_000L,
@@ -3849,6 +3850,78 @@ class MainActivity : Activity() {
         }
     }
 
+    // Отдельная калибровка вероятности достижения. Не смешивается с журналом
+    // пробоя/отскока: отсутствие касания — неудача только для reach-прогноза.
+    private fun calibratedReachProbability(raw: Double, horizonIndex: Int, levelName: String): Double {
+        val journal = try {
+            JSONArray(preferences.getString(reachLearningKey, "[]") ?: "[]")
+        } catch (_: Exception) { JSONArray() }
+        var count = 0
+        var residual = 0.0
+        for (i in 0 until journal.length()) {
+            val item = journal.optJSONObject(i) ?: continue
+            if (!item.optBoolean("evaluated", false) ||
+                item.optString("symbol") != selectedSymbol ||
+                item.optInt("horizonIndex", -1) != horizonIndex ||
+                item.optString("name") != levelName ||
+                item.isNull("outcomeReached")) continue
+            val predicted = item.optDouble("probability", Double.NaN)
+            if (!predicted.isFinite()) continue
+            residual += (if (item.optBoolean("outcomeReached")) 100.0 else 0.0) - predicted
+            count++
+        }
+        if (count < 8) return raw.coerceIn(1.0, 99.0)
+        val confidence = count.toDouble() / (count + 20.0)
+        val correction = ((residual / count) * confidence).coerceIn(-12.0, 12.0)
+        return (raw + correction).coerceIn(1.0, 99.0)
+    }
+
+    private fun recordReachForecast(
+        name: String, horizonIndex: Int, support: Boolean, level: Double,
+        zoneLow: Double?, zoneHigh: Double?, probability: Double
+    ) {
+        if (currentPrice <= 0.0 || !probability.isFinite()) return
+        synchronized(ForecastJournalLock) {
+            val now = System.currentTimeMillis()
+            val horizon = forecastHorizonMillis.getOrNull(horizonIndex) ?: return
+            val key = "$selectedSymbol:$name:$horizonIndex"
+            val snapshots = try {
+                JSONObject(preferences.getString("forecast_reach_latest_v1", "{}") ?: "{}")
+            } catch (_: Exception) { JSONObject() }
+            val previous = snapshots.optJSONObject(key)
+            val last = previous?.optLong("lastRecordedAt", 0L) ?: 0L
+            val low = zoneLow?.takeIf { it > 0.0 } ?: level
+            val high = zoneHigh?.takeIf { it >= low } ?: level
+            snapshots.put(key, JSONObject().apply {
+                put("symbol", selectedSymbol); put("name", name)
+                put("horizonIndex", horizonIndex); put("support", support)
+                put("level", level); put("zoneLow", low); put("zoneHigh", high)
+                put("sourcePrice", currentPrice); put("probability", probability)
+                put("updatedAt", now); put("lastRecordedAt", last)
+            })
+            preferences.edit().putString("forecast_reach_latest_v1", snapshots.toString()).apply()
+            val throttle = (horizon / 3L).coerceAtLeast(5L * 60_000L)
+            if (now - last < throttle) return
+            snapshots.optJSONObject(key)?.put("lastRecordedAt", now)
+            preferences.edit().putString("forecast_reach_latest_v1", snapshots.toString()).apply()
+            val journal = try {
+                JSONArray(preferences.getString(reachLearningKey, "[]") ?: "[]")
+            } catch (_: Exception) { JSONArray() }
+            journal.put(JSONObject().apply {
+                put("symbol", selectedSymbol); put("name", name)
+                put("horizonIndex", horizonIndex); put("support", support)
+                put("level", level); put("zoneLow", low); put("zoneHigh", high)
+                put("sourcePrice", currentPrice); put("probability", probability)
+                put("createdAt", now); put("expiryAt", now + horizon)
+                put("evaluated", false)
+            })
+            val trimmed = JSONArray()
+            val start = (journal.length() - 600).coerceAtLeast(0)
+            for (i in start until journal.length()) journal.optJSONObject(i)?.let { trimmed.put(it) }
+            preferences.edit().putString(reachLearningKey, trimmed.toString()).apply()
+        }
+    }
+
     private fun forecastLearningDiagnostics(): String {
         val journal = readForecastJournal()
         val lines = mutableListOf<String>()
@@ -4228,9 +4301,15 @@ class MainActivity : Activity() {
                     levelPrice, support, index, levelStrengths[name], zone.first, zone.second
                 )
                 val probability = rawProbability?.let { calibratedProbability(it, index, name) }
-                val reachProbability = calculateReachProbability(
+                val rawReachProbability = calculateReachProbability(
                     levelPrice, index, levelStrengths[name], zone.first, zone.second
                 )
+                val reachProbability = rawReachProbability?.let {
+                    calibratedReachProbability(it, index, name)
+                }
+                if (reachProbability != null && levelPrice != null) {
+                    recordReachForecast(name, index, support, levelPrice, zone.first, zone.second, reachProbability)
+                }
                 if (probability != null && levelPrice != null) {
                     recordForecast(name, index, support, levelPrice, zone.first, zone.second, probability)
                 }
