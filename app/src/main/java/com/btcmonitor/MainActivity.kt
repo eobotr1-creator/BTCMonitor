@@ -846,6 +846,17 @@ class MainActivity : Activity() {
 
         scheduleEnabledNotifications()
 
+        // Keep the existing market refresh cycle alive while the Activity is
+        // minimized or the screen is locked.
+        try {
+            ContextCompat.startForegroundService(
+                this,
+                Intent(this, MarketAnalysisService::class.java)
+            )
+        } catch (_: Exception) {
+            // Android may temporarily restrict foreground-service startup.
+        }
+
         if (
             preferences.getBoolean(
                 PriceAlertService.PREF_ENABLED,
