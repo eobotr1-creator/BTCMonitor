@@ -3882,7 +3882,17 @@ class MainActivity : Activity() {
             item != null && item.optString("symbol") == selectedSymbol &&
                 !item.optBoolean("evaluated", false)
         }
-        return "Самопроверка прогнозов (журнал хранится на телефоне):\n" +
+        val backgroundLastCycle = preferences.getLong("forecast_background_last_cycle", 0L)
+        val backgroundStatus = if (
+            backgroundLastCycle > 0L &&
+            System.currentTimeMillis() - backgroundLastCycle < 3L * 60L * 1000L
+        ) "РАБОТАЕТ" else "нет свежего подтверждения"
+        val backgroundTime = if (backgroundLastCycle > 0L) {
+            SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault())
+                .format(Date(backgroundLastCycle))
+        } else "ещё не запускалась"
+        return "Фоновая служба обучения: $backgroundStatus (последний цикл: $backgroundTime).\n" +
+            "Самопроверка прогнозов (журнал хранится на телефоне):\n" +
             lines.joinToString("\n") + "\nОжидают проверки: " + pending + ".\n" +
             "Коррекция независимая для каждого из 6 уровней на каждом из 5 горизонтов; " +
             "включается после 8 завершённых не нейтральных событий."
