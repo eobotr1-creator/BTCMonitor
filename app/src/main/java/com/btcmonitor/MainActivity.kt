@@ -1678,8 +1678,10 @@ class MainActivity : Activity() {
 
         val symbol = selectedSymbol
         val generation = ++timeframeRequestGeneration
-        // Keep the last complete forecast history available while fresh candles load.
-        // This prevents temporary null probabilities/gray strips during network delays.
+        // Keep forecast histories from the previous successful request until each
+        // replacement timeframe arrives. This prevents temporary null/gray forecasts.
+        levelCandles.clear()
+        crossExchangeCandles.clear()
         fetchCrossExchangeCandles(symbol)
 
         // Загружаем полный набор историй для единого расчёта рыночной структуры.
@@ -1762,7 +1764,6 @@ class MainActivity : Activity() {
                                 ) {
                                     timeframeCandles[interval] = loaded.distinctBy { candle -> candle.time }.sortedBy { candle -> candle.time }.takeLast(if (interval == "1d") 1825 else loaded.size)
                                     if (interval == "15m") {
-                                        levelCandles.clear()
                                         levelCandles.addAll(loaded)
                                     }
                                 }
