@@ -291,6 +291,31 @@ class MainActivity : Activity() {
         if (bold) typeface = Typeface.DEFAULT_BOLD
     }
 
+
+    private fun restoreCachedForecasts() {
+        val cache = try {
+            JSONObject(preferences.getString("forecast_cache_v1_$selectedSymbol", "{}") ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val supports = setOf("S1", "S2", "S3")
+        for (name in listOf("S1", "S2", "S3", "R1", "R2", "R3")) {
+            val values = cache.optJSONArray(name) ?: continue
+            val percentages = forecastPercentViews[name] ?: continue
+            val bars = forecastBarViews[name] ?: continue
+            for (index in forecastHorizons.indices) {
+                if (index >= values.length() || values.isNull(index)) continue
+                val value = values.optDouble(index, Double.NaN)
+                if (!value.isFinite() || value !in 1.0..99.0) continue
+                percentages.getOrNull(index)?.apply {
+                    text = "${value.toInt()}%"
+                    setTextColor(if (name in supports) red else green)
+                }
+                bars.getOrNull(index)?.setProbability(value.toFloat())
+            }
+        }
+    }
+
     private fun setLevelText(
         view: TextView,
         name: String,
@@ -747,6 +772,7 @@ class MainActivity : Activity() {
         listOf(r1Item, r2Item, r3Item, s1Item, s2Item, s3Item).forEach { item ->
             levelsPanel.addView(item.first, LinearLayout.LayoutParams(-1, dp(40)))
         }
+        restoreCachedForecasts()
         root.addView(
             header,
             LinearLayout.LayoutParams(
@@ -844,14 +870,9 @@ class MainActivity : Activity() {
 
         scheduleEnabledNotifications()
 
-        if (
-            preferences.getBoolean(
-                PriceAlertService.PREF_ENABLED,
-                false
-            )
-        ) {
-            startPriceAlertService()
-        }
+        // The foreground service keeps the app process alive so the existing
+        // 15-second forecast calculation loop can continue while the UI is minimized.
+        startPriceAlertService()
 
         initLiquidityWebView(root)
 
@@ -1657,10 +1678,8 @@ class MainActivity : Activity() {
 
         val symbol = selectedSymbol
         val generation = ++timeframeRequestGeneration
-        // Начинаем новый согласованный набор без смеси новых и устаревших свечей.
-        timeframeCandles.clear()
-        levelCandles.clear()
-        crossExchangeCandles.clear()
+        // Keep the last complete forecast history available while fresh candles load.
+        // This prevents temporary null probabilities/gray strips during network delays.
         fetchCrossExchangeCandles(symbol)
 
         // Загружаем полный набор историй для единого расчёта рыночной структуры.
@@ -1743,6 +1762,7 @@ class MainActivity : Activity() {
                                 ) {
                                     timeframeCandles[interval] = loaded.distinctBy { candle -> candle.time }.sortedBy { candle -> candle.time }.takeLast(if (interval == "1d") 1825 else loaded.size)
                                     if (interval == "15m") {
+                                        levelCandles.clear()
                                         levelCandles.addAll(loaded)
                                     }
                                 }
@@ -3808,10 +3828,17 @@ class MainActivity : Activity() {
             "S1" to true, "S2" to true, "S3" to true,
             "R1" to false, "R2" to false, "R3" to false
         )
+        val cached = try {
+            JSONObject(preferences.getString("forecast_cache_v1_$selectedSymbol", "{}") ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        var cacheChanged = false
         for ((name, levelPrice) in levelPrices) {
             val support = levelIsSupport[name] ?: continue
             val percentages = forecastPercentViews[name] ?: continue
             val bars = forecastBarViews[name] ?: continue
+            val cachedValues = cached.optJSONArray(name) ?: JSONArray()
             for (index in forecastHorizons.indices) {
                 val zone = when (name) {
                     "S1" -> levels.s1Low to levels.s1High
@@ -3828,15 +3855,42 @@ class MainActivity : Activity() {
                 if (probability != null && levelPrice != null) {
                     recordForecast(name, index, support, levelPrice, zone.first, zone.second, probability)
                 }
-                percentages.getOrNull(index)?.apply {
-                    text = probability?.let { "${it.toInt()}%" } ?: "—"
-                    setTextColor(
-                        if (probability == null) Color.LTGRAY
-                        else if (support) red else green
-                    )
+                if (probability != null) {
+                    percentages.getOrNull(index)?.apply {
+                        text = "${probability.toInt()}%"
+                        setTextColor(if (support) red else green)
+                    }
+                    bars.getOrNull(index)?.setProbability(probability.toFloat())
+                    cachedValues.put(index, probability)
+                    cacheChanged = true
+                } else {
+                    // A temporary missing input must not erase the last valid forecast.
+                    val lastValid = if (index < cachedValues.length() && !cachedValues.isNull(index)) {
+                        cachedValues.optDouble(index, Double.NaN)
+                    } else Double.NaN
+                    percentages.getOrNull(index)?.apply {
+                        if (lastValid.isFinite() && lastValid in 1.0..99.0) {
+                            text = "${lastValid.toInt()}%"
+                            setTextColor(if (support) red else green)
+                        } else {
+                            text = "—"
+                            setTextColor(Color.LTGRAY)
+                        }
+                    }
+                    bars.getOrNull(index)?.let { bar ->
+                        bar.setProbability(
+                            lastValid.takeIf { it.isFinite() && it in 1.0..99.0 }?.toFloat()
+                        )
+                    }
                 }
-                bars.getOrNull(index)?.setProbability(probability?.toFloat())
             }
+            if (cachedValues.length() > 0) cached.put(name, cachedValues)
+        }
+        if (cacheChanged) {
+            preferences.edit()
+                .putString("forecast_cache_v1_$selectedSymbol", cached.toString())
+                .putLong("forecast_cache_updated_at_$selectedSymbol", System.currentTimeMillis())
+                .apply()
         }
 
         chartView.setLevels(
@@ -3977,6 +4031,7 @@ class MainActivity : Activity() {
         handler.removeCallbacks(reconnectTask)
         handler.removeCallbacks(chartRefreshTask)
         handler.removeCallbacks(liveCandleTask)
+        handler.removeCallbacks(confirmationCheckTask)
 
         stopLiquidityEngine()
         liquidityWebView?.apply {
@@ -4675,7 +4730,10 @@ class PriceAlertService : android.app.Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
 
-        if (prefs.getBoolean(PREF_ENABLED, false)) {
+        if (
+            prefs.getBoolean(PREF_MONITOR_ENABLED, true) ||
+            prefs.getBoolean(PREF_ENABLED, false)
+        ) {
             scheduleRestartAfterTaskRemoval()
         }
     }
@@ -4758,36 +4816,33 @@ class PriceAlertService : android.app.Service() {
     ): Int {
         cancelScheduledRestart()
 
-        if (!prefs.getBoolean(PREF_ENABLED, false)) {
+        val monitorEnabled = prefs.getBoolean(PREF_MONITOR_ENABLED, true)
+        val alertEnabled = prefs.getBoolean(PREF_ENABLED, false)
+
+        if (!monitorEnabled && !alertEnabled) {
             stopSelf()
             return START_NOT_STICKY
         }
 
-        val symbol = prefs.getString(
-            PREF_SYMBOL,
-            "BTCUSDT"
-        ) ?: "BTCUSDT"
-
-        val target = prefs.getString(
-            PREF_TARGET,
-            ""
-        )?.toDoubleOrNull() ?: 0.0
-
-        if (
-            target <= 0.0 ||
-            !symbol.matches(Regex("[A-Z0-9]{5,15}"))
-        ) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
-        if (
-            symbol != activeSymbol ||
-            alertSocket == null
-        ) {
-            activeSymbol = symbol
-            previousPrice = 0.0
-            connect(symbol)
+        if (alertEnabled) {
+            val symbol = prefs.getString(PREF_SYMBOL, "BTCUSDT") ?: "BTCUSDT"
+            val target = prefs.getString(PREF_TARGET, "")?.toDoubleOrNull() ?: 0.0
+            if (target > 0.0 && symbol.matches(Regex("[A-Z0-9]{5,15}"))) {
+                if (symbol != activeSymbol || alertSocket == null) {
+                    activeSymbol = symbol
+                    previousPrice = 0.0
+                    connect(symbol)
+                }
+            } else {
+                alertSocket?.cancel()
+                alertSocket = null
+                activeSymbol = ""
+            }
+        } else {
+            // Background forecast monitoring does not depend on price-alert settings.
+            alertSocket?.cancel()
+            alertSocket = null
+            activeSymbol = ""
         }
 
         return START_STICKY
@@ -5093,9 +5148,7 @@ class PriceAlertService : android.app.Service() {
 
         return builder
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(
-                "BTC Monitor — ценовое оповещение"
-            )
+            .setContentTitle("BTC Monitor — фоновый мониторинг")
             .setContentText(message)
             .setOngoing(true)
             .build()
@@ -5133,6 +5186,7 @@ class PriceAlertService : android.app.Service() {
             "com.btcmonitor.action.RESTART_PRICE_ALERT"
         private const val RESTART_REQUEST_CODE = 7301
 
+        const val PREF_MONITOR_ENABLED = "background_forecast_monitor_enabled"
         const val PREF_ENABLED = "price_alert_enabled"
         const val PREF_SYMBOL = "price_alert_symbol"
         const val PREF_TARGET = "price_alert_target"
