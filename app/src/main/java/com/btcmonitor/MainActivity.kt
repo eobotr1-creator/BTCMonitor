@@ -4338,7 +4338,7 @@ class MainActivity : Activity() {
                 }
                 percentages.getOrNull(index)?.apply {
                     text = if (probability != null && reachProbability != null) {
-                        "${probability.toInt()}% / ${reachProbability.toInt()}%"
+                        "${probability.toInt()} / ${reachProbability.toInt()}"
                     } else "— / —"
                     setTextColor(
                         if (probability == null) Color.LTGRAY
