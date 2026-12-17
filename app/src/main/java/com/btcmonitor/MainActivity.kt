@@ -2637,14 +2637,13 @@ class MainActivity : Activity() {
                         val html = it.body?.string() ?: return
                         val normalizedHtml = html
                             .replace(Regex("(?i)</t[dh]>"), " ")
-                            .replace(Regex("(?i)</tr>"), "\n")
+                            .replace(Regex("(?i)</tr>"), " ")
                         @Suppress("DEPRECATION")
-                        val tierRowPattern = Regex("""(Daily|Weekly|Monthly)\s+(?:from\s+)?\d{4}-\d{2}""", RegexOption.IGNORE_CASE)
-                        val sourceText = if (tierRowPattern.containsMatchIn(renderedText)) renderedText else normalized
-                        val pageText = sourceText.replace(Regex("\\s+"), " ")
+                        val pageText = (if (Build.VERSION.SDK_INT >= 24) {
+                            Html.fromHtml(normalizedHtml, Html.FROM_HTML_MODE_LEGACY)
                         } else {
                             Html.fromHtml(normalizedHtml)
-                            .replace(Regex("\\s+"), " ")
+                        }).toString().replace(Regex("\\s+"), " ")
                         val referencePrice = currentPrice.takeIf { it > 0.0 } ?: run {
                             Regex("""\$([0-9,]+(?:\.[0-9]+)?)\s+[+-]?[0-9.]+%\s+24h""")
                                 .find(pageText)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
@@ -2943,8 +2942,9 @@ class MainActivity : Activity() {
                         val renderedText = (if (Build.VERSION.SDK_INT >= 24)
                             Html.fromHtml(normalized, Html.FROM_HTML_MODE_LEGACY)
                         else Html.fromHtml(normalized)).toString()
-                        val pageText = (renderedText + "\\n" + normalized)
-                            .replace(Regex("\\s+"), " ")
+                        val tierRowPattern = Regex("""(Daily|Weekly|Monthly)\s+(?:from\s+)?\d{4}-\d{2}""", RegexOption.IGNORE_CASE)
+                        val sourceText = if (tierRowPattern.containsMatchIn(renderedText)) renderedText else normalized
+                        val pageText = sourceText.replace(Regex("\\s+"), " ")
                         val fullSwingReferencePrice = currentPrice.takeIf { it > 0.0 } ?:
                             Regex("Price at update\\s*\\$([0-9,]+)", RegexOption.IGNORE_CASE)
                                 .find(pageText)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
