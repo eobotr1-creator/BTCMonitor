@@ -234,6 +234,7 @@ class MarketAnalysisService : Service() {
 
                 val support = item.optBoolean("support", false)
                 var outcome: Boolean? = null
+                var outcomeReason = "no_threshold_reached"
                 for (bar in window) {
                     val broke = if (support) bar.low <= low * 0.9985
                         else bar.high >= high * 1.0015
@@ -242,10 +243,12 @@ class MarketAnalysisService : Service() {
                     // OHLC cannot reveal which threshold came first in one candle.
                     if (broke && bounced) {
                         outcome = null
+                        outcomeReason = "ambiguous_same_candle"
                         break
                     }
                     if (broke || bounced) {
                         outcome = broke
+                        outcomeReason = if (broke) "break_first_event" else "bounce_first_event"
                         break
                     }
                 }
@@ -253,6 +256,7 @@ class MarketAnalysisService : Service() {
                 item.put("evaluated", true)
                 item.put("evaluatedAt", now)
                 item.put("outcomeBreak", outcome ?: JSONObject.NULL)
+                item.put("outcomeReason", outcomeReason)
                 item.put("outcomePrice", window.last().close)
                 item.put("evaluationMethod", "closed_ohlc_first_event")
                 item.put("evaluatedBy", "background_service")
