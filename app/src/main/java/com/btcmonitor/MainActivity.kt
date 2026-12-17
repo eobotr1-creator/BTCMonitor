@@ -3029,9 +3029,9 @@ class MainActivity : Activity() {
                 JSONArray("[" + encoded + "]").optString(0, "")
             } catch (_: Exception) { "" }
             val hasAllPeriods =
-                Regex("""Daily\\s+(?:from\\s+)?\\d{4}-\\d{2}""", RegexOption.IGNORE_CASE).containsMatchIn(pageText) &&
-                Regex("""Weekly\\s+(?:from\\s+)?\\d{4}-\\d{2}""", RegexOption.IGNORE_CASE).containsMatchIn(pageText) &&
-                Regex("""Monthly\\s+(?:from\\s+)?\\d{4}-\\d{2}""", RegexOption.IGNORE_CASE).containsMatchIn(pageText)
+                Regex("""Daily\s+(?:from\s+)?\d{4}-\d{2}""", RegexOption.IGNORE_CASE).containsMatchIn(pageText) &&
+                Regex("""Weekly\s+(?:from\s+)?\d{4}-\d{2}""", RegexOption.IGNORE_CASE).containsMatchIn(pageText) &&
+                Regex("""Monthly\s+(?:from\s+)?\d{4}-\d{2}""", RegexOption.IGNORE_CASE).containsMatchIn(pageText)
             if (hasAllPeriods) {
                 val parsed = parseFullSwingLevels(pageText.replace(Regex("\\s+"), " "), currentPrice)
                 if (hasAnyPriceLevel(parsed)) {
@@ -3043,7 +3043,12 @@ class MainActivity : Activity() {
                 handler.postDelayed({ pollFullSwingWebView(view, attempt + 1) }, 500L)
             } else {
                 val reason = if (pageText.isBlank()) "WebView не получил текст страницы"
-                    else "таблица Daily/Weekly/Monthly не появилась после ожидания; текст=" + pageText.take(240)
+                    else "таблица не распознана; символов=" + pageText.length +
+                        "; Daily=" + pageText.contains("Daily", true) +
+                        "; Weekly=" + pageText.contains("Weekly", true) +
+                        "; Monthly=" + pageText.contains("Monthly", true) +
+                        "; начало=" + pageText.take(180) +
+                        "; конец=" + pageText.takeLast(260)
                 finishFullSwingFetch(null, "FullSwing DEBUG: " + reason)
             }
         }
