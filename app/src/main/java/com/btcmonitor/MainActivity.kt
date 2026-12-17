@@ -2637,13 +2637,13 @@ class MainActivity : Activity() {
                         val html = it.body?.string() ?: return
                         val normalizedHtml = html
                             .replace(Regex("(?i)</t[dh]>"), " ")
-                            .replace(Regex("(?i)</tr>"), " ")
+                            .replace(Regex("(?i)</tr>"), "\n")
                         @Suppress("DEPRECATION")
                         val pageText = (if (Build.VERSION.SDK_INT >= 24) {
                             Html.fromHtml(normalizedHtml, Html.FROM_HTML_MODE_LEGACY)
                         } else {
                             Html.fromHtml(normalizedHtml)
-                        }).toString().replace(Regex("\\s+"), " ")
+                            .replace(Regex("\\s+"), " ")
                         val referencePrice = currentPrice.takeIf { it > 0.0 } ?: run {
                             Regex("""\$([0-9,]+(?:\.[0-9]+)?)\s+[+-]?[0-9.]+%\s+24h""")
                                 .find(pageText)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
@@ -2931,19 +2931,19 @@ class MainActivity : Activity() {
                         // table cells, JSON-LD, or framework hydration data.
                         val normalized = html
                             .replace(Regex("(?i)</t[dh]>"), " | ")
-                            .replace(Regex("(?i)</tr>"), "\\n")
-                            .replace(Regex("(?i)</h[1-6]>"), "\\n")
+                            .replace(Regex("(?i)</tr>"), "\n")
+                            .replace(Regex("(?i)</h[1-6]>"), "\n")
                             .replace("&dollar;", "$")
                             .replace("&#36;", "$")
-                            .replace("\\\\u0024", "$")
-                            .replace("\\\\u003c", "<")
-                            .replace("\\\\u003e", ">")
+                            .replace("\\u0024", "$")
+                            .replace("\\u003c", "<")
+                            .replace("\\u003e", ">")
                         @Suppress("DEPRECATION")
                         val renderedText = (if (Build.VERSION.SDK_INT >= 24)
                             Html.fromHtml(normalized, Html.FROM_HTML_MODE_LEGACY)
                         else Html.fromHtml(normalized)).toString()
                         val pageText = (renderedText + "\\n" + normalized)
-                            .replace(Regex("\\\\s+"), " ")
+                            .replace(Regex("\\s+"), " ")
                         val fullSwingReferencePrice = currentPrice.takeIf { it > 0.0 } ?:
                             Regex("Price at update\\s*\\$([0-9,]+)", RegexOption.IGNORE_CASE)
                                 .find(pageText)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
@@ -2994,7 +2994,7 @@ class MainActivity : Activity() {
         // FullSwing's table can be flattened differently depending on the
         // server response. Accept optional "from" while requiring a tier + date.
         val tierMatches = Regex(
-            """(Daily|Weekly|Monthly)\\s+(?:from\\s+)?(\\d{4}-\\d{2}(?:-\\d{2})?)""",
+            """(Daily|Weekly|Monthly)\s+(?:from\s+)?(\d{4}-\d{2}(?:-\d{2})?)""",
             RegexOption.IGNORE_CASE
         ).findAll(pageText).toList()
         if (tierMatches.isEmpty())
@@ -3007,7 +3007,7 @@ class MainActivity : Activity() {
             val rowStart = tier.range.last + 1
             val rowEnd = tierMatches.getOrNull(index + 1)?.range?.first ?: pageText.length
             val rowText = pageText.substring(rowStart, rowEnd)
-            val values = Regex("""\\$\\s*([0-9][0-9,]*(?:\\.[0-9]+)?)""")
+            val values = Regex("""\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)""")
                 .findAll(rowText)
                 .mapNotNull { it.groupValues[1].replace(",", "").toDoubleOrNull() }
                 .filter { it.isFinite() && it > 0.0 }
