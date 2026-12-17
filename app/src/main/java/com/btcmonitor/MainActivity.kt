@@ -746,8 +746,14 @@ class MainActivity : Activity() {
         val s2Item = makeLevelRow("S2", green, red, green); s2View = s2Item.second
         val s3Item = makeLevelRow("S3", green, red, green); s3View = s3Item.second
 
-        listOf(r1Item, r2Item, r3Item, s1Item, s2Item, s3Item).forEach { item ->
-            levelsPanel.addView(item.first, LinearLayout.LayoutParams(-1, dp(40)))
+        listOf(r1Item, r2Item, r3Item, s1Item, s2Item, s3Item).forEachIndexed { index, item ->
+            // Добавляем 4dp между соседними уровнями внутри каждой группы:
+            // R1–R2, R2–R3 и S1–S2, S2–S3. Между группами зазор не меняем.
+            val rowParams = LinearLayout.LayoutParams(-1, dp(40))
+            if (index == 0 || index == 1 || index == 3 || index == 4) {
+                rowParams.bottomMargin = dp(4)
+            }
+            levelsPanel.addView(item.first, rowParams)
         }
         root.addView(
             header,
