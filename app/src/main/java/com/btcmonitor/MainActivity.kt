@@ -690,6 +690,8 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER
                     setSingleLine(true)
                     includeFontPadding = false
+                    // Чуть приподнимаем значения, чтобы они не касались полоски.
+                    translationY = -dp(2).toFloat()
                 }
 
                 val bar = ProbabilityBarView(
