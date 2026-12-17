@@ -232,6 +232,7 @@ class MainActivity : Activity() {
     // v2 uses closed-candle first-event outcomes; do not mix old end-price labels.
     // The v1 journal remains stored on-device but is no longer used for calibration.
     private val forecastLearningKey = "forecast_learning_v2"
+    private val reachLearningKey = "forecast_reach_learning_v1"
     private val forecastRecordThrottle = ConcurrentHashMap<String, Long>()
     private val forecastHorizonMillis = listOf(
         15L * 60_000L, 60L * 60_000L, 4L * 60L * 60_000L,
@@ -368,7 +369,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setBackgroundColor(black)
-            setPadding(dp(9), dp(5), dp(9), dp(5))
+            setPadding(dp(2), dp(5), dp(2), dp(5))
         }
 
         val header = LinearLayout(this).apply {
@@ -655,18 +656,18 @@ class MainActivity : Activity() {
             }
 
             val label = TextView(this).apply {
-                text = "$name —"
+                text = name
                 textSize = 16.6f
                 setTextColor(labelColor)
                 typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
                 setSingleLine(false)
                 includeFontPadding = false
-                setPadding(dp(1), 0, dp(2), 0)
+                setPadding(0, 0, 0, 0)
             }
-            // Компактная колонка цен освобождает максимум места для полос прогноза.
-            // Две цены выводятся вертикально, поэтому ширина 72dp остаётся достаточной.
-            row.addView(label, LinearLayout.LayoutParams(dp(72), dp(40)))
+            // Названия уровней прижаты к левому краю; цена остаётся в отдельной
+            // колонке и не перекрывается. Освобождённая ширина отдана прогнозным полосам.
+            row.addView(label, LinearLayout.LayoutParams(dp(48), dp(40)))
 
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -689,6 +690,8 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER
                     setSingleLine(true)
                     includeFontPadding = false
+                    // Чуть приподнимаем значения, чтобы они не касались полоски.
+                    translationY = -dp(4).toFloat()
                 }
 
                 val bar = ProbabilityBarView(
@@ -3855,6 +3858,78 @@ class MainActivity : Activity() {
         }
     }
 
+    // Отдельная калибровка вероятности достижения. Не смешивается с журналом
+    // пробоя/отскока: отсутствие касания — неудача только для reach-прогноза.
+    private fun calibratedReachProbability(raw: Double, horizonIndex: Int, levelName: String): Double {
+        val journal = try {
+            JSONArray(preferences.getString(reachLearningKey, "[]") ?: "[]")
+        } catch (_: Exception) { JSONArray() }
+        var count = 0
+        var residual = 0.0
+        for (i in 0 until journal.length()) {
+            val item = journal.optJSONObject(i) ?: continue
+            if (!item.optBoolean("evaluated", false) ||
+                item.optString("symbol") != selectedSymbol ||
+                item.optInt("horizonIndex", -1) != horizonIndex ||
+                item.optString("name") != levelName ||
+                item.isNull("outcomeReached")) continue
+            val predicted = item.optDouble("probability", Double.NaN)
+            if (!predicted.isFinite()) continue
+            residual += (if (item.optBoolean("outcomeReached")) 100.0 else 0.0) - predicted
+            count++
+        }
+        if (count < 8) return raw.coerceIn(1.0, 99.0)
+        val confidence = count.toDouble() / (count + 20.0)
+        val correction = ((residual / count) * confidence).coerceIn(-12.0, 12.0)
+        return (raw + correction).coerceIn(1.0, 99.0)
+    }
+
+    private fun recordReachForecast(
+        name: String, horizonIndex: Int, support: Boolean, level: Double,
+        zoneLow: Double?, zoneHigh: Double?, probability: Double
+    ) {
+        if (currentPrice <= 0.0 || !probability.isFinite()) return
+        synchronized(ForecastJournalLock) {
+            val now = System.currentTimeMillis()
+            val horizon = forecastHorizonMillis.getOrNull(horizonIndex) ?: return
+            val key = "$selectedSymbol:$name:$horizonIndex"
+            val snapshots = try {
+                JSONObject(preferences.getString("forecast_reach_latest_v1", "{}") ?: "{}")
+            } catch (_: Exception) { JSONObject() }
+            val previous = snapshots.optJSONObject(key)
+            val last = previous?.optLong("lastRecordedAt", 0L) ?: 0L
+            val low = zoneLow?.takeIf { it > 0.0 } ?: level
+            val high = zoneHigh?.takeIf { it >= low } ?: level
+            snapshots.put(key, JSONObject().apply {
+                put("symbol", selectedSymbol); put("name", name)
+                put("horizonIndex", horizonIndex); put("support", support)
+                put("level", level); put("zoneLow", low); put("zoneHigh", high)
+                put("sourcePrice", currentPrice); put("probability", probability)
+                put("updatedAt", now); put("lastRecordedAt", last)
+            })
+            preferences.edit().putString("forecast_reach_latest_v1", snapshots.toString()).apply()
+            val throttle = (horizon / 3L).coerceAtLeast(5L * 60_000L)
+            if (now - last < throttle) return
+            snapshots.optJSONObject(key)?.put("lastRecordedAt", now)
+            preferences.edit().putString("forecast_reach_latest_v1", snapshots.toString()).apply()
+            val journal = try {
+                JSONArray(preferences.getString(reachLearningKey, "[]") ?: "[]")
+            } catch (_: Exception) { JSONArray() }
+            journal.put(JSONObject().apply {
+                put("symbol", selectedSymbol); put("name", name)
+                put("horizonIndex", horizonIndex); put("support", support)
+                put("level", level); put("zoneLow", low); put("zoneHigh", high)
+                put("sourcePrice", currentPrice); put("probability", probability)
+                put("createdAt", now); put("expiryAt", now + horizon)
+                put("evaluated", false)
+            })
+            val trimmed = JSONArray()
+            val start = (journal.length() - 600).coerceAtLeast(0)
+            for (i in start until journal.length()) journal.optJSONObject(i)?.let { trimmed.put(it) }
+            preferences.edit().putString(reachLearningKey, trimmed.toString()).apply()
+        }
+    }
+
     private fun forecastLearningDiagnostics(): String {
         val journal = readForecastJournal()
         val lines = mutableListOf<String>()
@@ -3973,6 +4048,64 @@ class MainActivity : Activity() {
 
         // 0 — сильное поглощение заявками, 1 — слабая защита уровня.
         return (1.0 - absorption).coerceIn(0.0, 1.0)
+    }
+
+    // Вероятность ДОСТИЖЕНИЯ зоны считается отдельно от условного пробоя.
+    // Основа — доля исторических окон того же таймфрейма, в которых зона была
+    // достигнута за соответствующий горизонт; текущая дистанция и волатильность
+    // корректируют перенос исторической частоты на текущую рыночную ситуацию.
+    private fun calculateReachProbability(
+        levelPrice: Double?,
+        horizonIndex: Int,
+        levelStrength: Int?,
+        zoneLow: Double?,
+        zoneHigh: Double?
+    ): Double? {
+        val level = levelPrice?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+        val price = currentPrice.takeIf { it > 0.0 } ?: return null
+        val timeframe = forecastTimeframes.getOrNull(horizonIndex) ?: return null
+        val interval = forecastTimeframeMillis.getOrNull(horizonIndex) ?: return null
+        val barsAhead = forecastBarsAhead.getOrNull(horizonIndex) ?: return null
+        val now = System.currentTimeMillis()
+        val history = timeframeCandles[timeframe]?.toList()
+            ?.filter { it.time + interval <= now } ?: return null
+        if (history.size <= barsAhead + 30) return null
+
+        val low = zoneLow?.takeIf { it > 0.0 } ?: level
+        val high = zoneHigh?.takeIf { it >= low } ?: level
+        var reached = 0
+        var samples = 0
+        val stride = max(1, barsAhead / 5)
+        var i = 2
+        while (i + barsAhead < history.size) {
+            val future = history.subList(i + 1, i + barsAhead + 1)
+            val didReach = future.any { it.low <= high && it.high >= low }
+            if (didReach) reached++
+            samples++
+            i += stride
+        }
+        if (samples < 5) return null
+        val historicalRate = reached.toDouble() / samples.toDouble() * 100.0
+
+        val volatilityBars = history.takeLast(min(30, history.size))
+        val volatility = volatilityBars.zipWithNext().mapNotNull { (a, b) ->
+            if (a.close > 0.0) abs(b.close - a.close) / a.close else null
+        }.average().takeIf { it.isFinite() && it > 0.0 } ?: return null
+        val distance = when {
+            price in low..high -> 0.0
+            price < low -> (low - price) / level
+            else -> (price - high) / level
+        }
+        val scale = (volatility * kotlin.math.sqrt(barsAhead.toDouble()) * 2.5)
+            .coerceAtLeast(0.001)
+        val proximity = kotlin.math.exp(-distance / scale).coerceIn(0.05, 1.0)
+        val sampleConfidence = samples.toDouble() / (samples + 20.0)
+        val neutralPrior = 50.0
+        val empirical = neutralPrior * (1.0 - sampleConfidence) +
+            historicalRate * sampleConfidence
+        val strengthAdjustment = (((levelStrength ?: 50) - 50) * 0.08).coerceIn(-4.0, 4.0)
+        val adjusted = 50.0 + (empirical - 50.0 + strengthAdjustment) * proximity
+        return if (distance == 0.0) 99.0 else adjusted.coerceIn(1.0, 99.0)
     }
 
     private fun calculateDirectionalProbability(
@@ -4107,6 +4240,29 @@ class MainActivity : Activity() {
             }
         }
 
+        // Дополнительная проверка направления по независимым площадкам.
+        // Учитываем только свежие закрытые свечи; отсутствие/устаревание данных
+        // не превращается в нейтральный выдуманный сигнал.
+        if (horizonIndex >= 2) {
+            val crossFrame = if (horizonIndex == 2) "1h" else "1h"
+            val venueSignals = crossExchangeCandles.entries.mapNotNull { (venue, frames) ->
+                val series = frames[crossFrame]?.filter { it.time + 60L * 60_000L <= now }
+                    ?: return@mapNotNull null
+                if (series.size < 5) return@mapNotNull null
+                val last = series.last()
+                if (now - (last.time + 60L * 60_000L) > 3L * 60L * 60_000L) return@mapNotNull null
+                val reference = series[series.lastIndex - 4].close
+                if (reference <= 0.0 || last.close <= 0.0) return@mapNotNull null
+                val move = (last.close - reference) / reference
+                if (abs(move) < 0.0002) 0.0 else if (move > 0.0) 1.0 else -1.0
+            }
+            if (venueSignals.isNotEmpty()) {
+                val directional = if (isSupport) -1.0 else 1.0
+                val consensus = venueSignals.average() * directional
+                probability += consensus * min(3.0, venueSignals.size * 1.5)
+            }
+        }
+
         // Волатильность также берётся из собственного таймфрейма прогноза.
         val volatilityBars = when (horizonIndex) {
             0 -> 30
@@ -4176,11 +4332,22 @@ class MainActivity : Activity() {
                     levelPrice, support, index, levelStrengths[name], zone.first, zone.second
                 )
                 val probability = rawProbability?.let { calibratedProbability(it, index, name) }
+                val rawReachProbability = calculateReachProbability(
+                    levelPrice, index, levelStrengths[name], zone.first, zone.second
+                )
+                val reachProbability = rawReachProbability?.let {
+                    calibratedReachProbability(it, index, name)
+                }
+                if (reachProbability != null && levelPrice != null) {
+                    recordReachForecast(name, index, support, levelPrice, zone.first, zone.second, reachProbability)
+                }
                 if (probability != null && levelPrice != null) {
                     recordForecast(name, index, support, levelPrice, zone.first, zone.second, probability)
                 }
                 percentages.getOrNull(index)?.apply {
-                    text = probability?.let { "${it.toInt()}%" } ?: "—"
+                    text = if (probability != null && reachProbability != null) {
+                        "${probability.toInt()} / ${reachProbability.toInt()}"
+                    } else "— / —"
                     setTextColor(
                         if (probability == null) Color.LTGRAY
                         else if (support) red else green
