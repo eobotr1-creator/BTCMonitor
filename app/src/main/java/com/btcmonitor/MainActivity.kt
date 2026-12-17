@@ -368,8 +368,6 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            clipChildren = false
-            clipToPadding = false
             setBackgroundColor(black)
             setPadding(dp(2), dp(5), dp(2), dp(5))
         }
