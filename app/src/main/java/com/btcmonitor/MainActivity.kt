@@ -656,7 +656,7 @@ class MainActivity : Activity() {
             }
 
             val label = TextView(this).apply {
-                text = "$name —"
+                text = name
                 textSize = 16.6f
                 setTextColor(labelColor)
                 typeface = Typeface.DEFAULT_BOLD
@@ -667,7 +667,7 @@ class MainActivity : Activity() {
             }
             // Названия уровней прижаты к левому краю; цена остаётся в отдельной
             // колонке и не перекрывается. Освобождённая ширина отдана прогнозным полосам.
-            row.addView(label, LinearLayout.LayoutParams(dp(68), dp(40)))
+            row.addView(label, LinearLayout.LayoutParams(dp(48), dp(40)))
 
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
