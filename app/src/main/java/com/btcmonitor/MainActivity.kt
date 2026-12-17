@@ -2683,6 +2683,8 @@ class MainActivity : Activity() {
             .replace(Regex("""\s*\(.*?\)\s*$"""), "")
             .trim()
         val patterns = listOf(
+            "EEEE, MMMM d, yyyy", "EEE, MMMM d, yyyy",
+            "EEEE MMMM d, yyyy", "EEE MMMM d, yyyy",
             "MMMM d, yyyy h:mm a", "MMM d, yyyy h:mm a",
             "d MMMM yyyy", "d MMM yyyy",
             "MMMM d, yyyy, HH:mm", "MMM d, yyyy, HH:mm",
@@ -2956,7 +2958,10 @@ class MainActivity : Activity() {
 
     private fun parseFullSwingLevels(pageText: String, price: Double): PriceLevels {
         if (price <= 0.0) return PriceLevels(sourceDiagnostics = "FullSwing DEBUG: текущая цена недоступна")
-        val dateMatch = Regex("""Updated\s+(\d{1,2}\s+[A-Za-z]+\s+\d{4})""", RegexOption.IGNORE_CASE).find(pageText)
+        val dateMatch = Regex(
+            """Updated\s+((?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+)?(?:[A-Za-z]+\s+\d{1,2},?\s+\d{4}|\d{1,2}\s+[A-Za-z]+\s+\d{4}))""",
+            RegexOption.IGNORE_CASE
+        ).find(pageText)
         val updatedAt = dateMatch?.groupValues?.get(1) ?: ""
         val timestamp = updatedAt.takeIf { it.isNotBlank() }?.let { parseCoinLoreTimestamp(it) }
         val now = System.currentTimeMillis()
