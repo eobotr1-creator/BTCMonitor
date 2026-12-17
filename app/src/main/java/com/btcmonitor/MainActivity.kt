@@ -3726,6 +3726,7 @@ class MainActivity : Activity() {
 
             val support = item.optBoolean("support", false)
             var outcome: Boolean? = null
+            var outcomeReason = "no_threshold_reached"
             for (bar in window) {
                 val broke = if (support) {
                     bar.low <= low * 0.9985
@@ -3737,14 +3738,15 @@ class MainActivity : Activity() {
                 } else {
                     bar.low <= low * 0.997
                 }
-                // If both thresholds were crossed inside one candle, their
-                // order is unknowable from OHLC data; keep the sample neutral.
+                // OHLC cannot reveal which threshold came first in one candle.
                 if (broke && bounced) {
                     outcome = null
+                    outcomeReason = "ambiguous_same_candle"
                     break
                 }
                 if (broke || bounced) {
                     outcome = broke
+                    outcomeReason = if (broke) "break_first_event" else "bounce_first_event"
                     break
                 }
             }
@@ -3752,6 +3754,7 @@ class MainActivity : Activity() {
             item.put("evaluated", true)
             item.put("evaluatedAt", now)
             item.put("outcomeBreak", outcome ?: JSONObject.NULL)
+            item.put("outcomeReason", outcomeReason)
             item.put("outcomePrice", window.last().close)
             item.put("evaluationMethod", "closed_ohlc_first_event")
             changed = true
@@ -3856,6 +3859,9 @@ class MainActivity : Activity() {
                 var total = 0
                 var correct = 0
                 var neutral = 0
+                var noThreshold = 0
+                var ambiguous = 0
+                var legacyNeutral = 0
                 for (i in 0 until journal.length()) {
                     val item = journal.optJSONObject(i) ?: continue
                     if (item.optString("symbol") != selectedSymbol ||
@@ -3864,6 +3870,11 @@ class MainActivity : Activity() {
                         !item.optBoolean("evaluated", false)) continue
                     if (item.isNull("outcomeBreak")) {
                         neutral++
+                        when (item.optString("outcomeReason", "legacy_unknown")) {
+                            "no_threshold_reached" -> noThreshold++
+                            "ambiguous_same_candle" -> ambiguous++
+                            else -> legacyNeutral++
+                        }
                         continue
                     }
                     total++
@@ -3874,13 +3885,23 @@ class MainActivity : Activity() {
                     else "точность —"
                 val learningStatus = if (total >= 8) "коррекция активна"
                     else "до коррекции " + (8 - total)
-                lines += "$levelName: проверено $total, $accuracy, нейтральных $neutral, $learningStatus"
+                lines += "$levelName: проверено $total, $accuracy, нейтральных $neutral " +
+                    "(без касания $noThreshold, неоднозначных $ambiguous, старых $legacyNeutral), $learningStatus"
             }
         }
         val pending = (0 until journal.length()).count { i ->
             val item = journal.optJSONObject(i)
             item != null && item.optString("symbol") == selectedSymbol &&
                 !item.optBoolean("evaluated", false)
+        }
+        val pendingByHorizon = forecastHorizons.indices.map { horizonIndex ->
+            val count = (0 until journal.length()).count { i ->
+                val item = journal.optJSONObject(i)
+                item != null && item.optString("symbol") == selectedSymbol &&
+                    item.optInt("horizonIndex", -1) == horizonIndex &&
+                    !item.optBoolean("evaluated", false)
+            }
+            "${forecastHorizons[horizonIndex]}: $count"
         }
         val backgroundLastCycle = preferences.getLong("forecast_background_last_cycle", 0L)
         val backgroundStatus = if (
@@ -3894,6 +3915,7 @@ class MainActivity : Activity() {
         return "Фоновая служба обучения: $backgroundStatus (последний цикл: $backgroundTime).\n" +
             "Самопроверка прогнозов (журнал хранится на телефоне):\n" +
             lines.joinToString("\n") + "\nОжидают проверки: " + pending + ".\n" +
+            "Ожидают по горизонтам: " + pendingByHorizon.joinToString(", ") + ".\n" +
             "Коррекция независимая для каждого из 6 уровней на каждом из 5 горизонтов; " +
             "включается после 8 завершённых не нейтральных событий."
     }
