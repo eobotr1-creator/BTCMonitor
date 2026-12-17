@@ -96,6 +96,8 @@ class MainActivity : Activity() {
 
     // Оригинальный LiquidityMapperFast работает в локальном WebView.
     private var liquidityWebView: WebView? = null
+    // Отдельный WebView для таблицы FullSwing, которая появляется после выполнения JavaScript.
+    private var fullSwingWebView: WebView? = null
     @Volatile private var liquidityPageReady = false
     @Volatile private var liquidityStarted = false
     private var liquidityErrorShown = false
@@ -2903,7 +2905,6 @@ class MainActivity : Activity() {
         if (fullSwingFetchInProgress || (!force && now - lastFullSwingFetchAt < 60L * 60L * 1000L)) return
         fullSwingFetchInProgress = true
         val request = Request.Builder().url("https://www.fullswing.ai/levels/bitcoin")
-            // Ask for browser-style server-rendered markup, not a reduced bot response.
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "en-US,en;q=0.9")
@@ -2912,23 +2913,31 @@ class MainActivity : Activity() {
             .build()
         client.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: java.io.IOException) {
-                fullSwingFetchInProgress = false
-                fullSwingStatus = "FullSwing недоступен: " + (e.message ?: "ошибка сети")
-                lastFullSwingFetchAt = System.currentTimeMillis()
-                rebuildExternalPriceLevels()
+                handler.post {
+                    if (!destroyed) {
+                        fullSwingStatus = "FullSwing: HTTP не получил таблицу; пробую браузерный режим"
+                        startFullSwingWebViewFallback()
+                    } else {
+                        fullSwingFetchInProgress = false
+                    }
+                }
             }
+
             override fun onResponse(call: Call, response: Response) {
+                var webViewFallbackStarted = false
                 try {
                     response.use {
                         if (!it.isSuccessful) {
-                            fullSwingStatus = "FullSwing: HTTP " + it.code
-                            lastFullSwingFetchAt = System.currentTimeMillis()
-                            rebuildExternalPriceLevels()
+                            handler.post {
+                                if (!destroyed) {
+                                    fullSwingStatus = "FullSwing: HTTP " + it.code + "; пробую браузерный режим"
+                                    startFullSwingWebViewFallback()
+                                } else fullSwingFetchInProgress = false
+                            }
+                            webViewFallbackStarted = true
                             return
                         }
-                        val html = it.body?.string() ?: return
-                        // Keep raw markup as well as decoded text: pivot rows may be in
-                        // table cells, JSON-LD, or framework hydration data.
+                        val html = it.body?.string().orEmpty()
                         val normalized = html
                             .replace(Regex("(?i)</t[dh]>"), " | ")
                             .replace(Regex("(?i)</tr>"), "\n")
@@ -2942,36 +2951,122 @@ class MainActivity : Activity() {
                         val renderedText = (if (Build.VERSION.SDK_INT >= 24)
                             Html.fromHtml(normalized, Html.FROM_HTML_MODE_LEGACY)
                         else Html.fromHtml(normalized)).toString()
-                        val tierRowPattern = Regex("""(Daily|Weekly|Monthly)\s+(?:from\s+)?\d{4}-\d{2}""", RegexOption.IGNORE_CASE)
-                        val sourceText = if (tierRowPattern.containsMatchIn(renderedText)) renderedText else normalized
-                        val pageText = sourceText.replace(Regex("\\s+"), " ")
-                        val fullSwingReferencePrice = currentPrice.takeIf { it > 0.0 } ?:
+                        val pageText = (if (Regex("""(Daily|Weekly|Monthly)\\s+(?:from\\s+)?\\d{4}-\\d{2}""", RegexOption.IGNORE_CASE)
+                                .containsMatchIn(renderedText)) renderedText else normalized)
+                            .replace(Regex("\\s+"), " ")
+                        val referencePrice = currentPrice.takeIf { it > 0.0 } ?:
                             Regex("Price at update\\s*\\$([0-9,]+)", RegexOption.IGNORE_CASE)
                                 .find(pageText)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
-                        val parsed = parseFullSwingLevels(pageText, fullSwingReferencePrice)
-                        fullSwingPriceLevels = parsed
+                        val parsed = parseFullSwingLevels(pageText, referencePrice)
+                        if (!hasAnyPriceLevel(parsed)) {
+                            webViewFallbackStarted = true
+                            handler.post {
+                                if (!destroyed && selectedSymbol == "BTCUSDT") {
+                                    fullSwingStatus = "FullSwing: сервер отдал оболочку страницы; загружаю таблицу через JavaScript"
+                                    startFullSwingWebViewFallback()
+                                } else fullSwingFetchInProgress = false
+                            }
+                        } else {
+                            handler.post { finishFullSwingFetch(parsed, null) }
+                        }
+                    }
+                } catch (e: Exception) {
+                    handler.post {
+                        if (!destroyed) {
+                            fullSwingStatus = "FullSwing: ошибка HTML; пробую браузерный режим"
+                            startFullSwingWebViewFallback()
+                        } else fullSwingFetchInProgress = false
+                    }
+                    webViewFallbackStarted = true
+                } finally {
+                    if (!webViewFallbackStarted) {
                         handler.post {
-                            if (!destroyed && selectedSymbol == "BTCUSDT") {
-                                fullSwingPriceLevels = parsed
-                                fullSwingUpdatedAt = parsed.updatedAt.ifBlank { "—" }
-                                fullSwingStatus = if (hasAnyPriceLevel(parsed))
-                                    "FullSwing: дневные/недельные/месячные уровни получены"
-                                else parsed.sourceDiagnostics.ifBlank { "FullSwing: уровни не распознаны; причина неизвестна" }
+                            if (fullSwingFetchInProgress && fullSwingWebView == null) {
+                                fullSwingFetchInProgress = false
                                 lastFullSwingFetchAt = System.currentTimeMillis()
                                 rebuildExternalPriceLevels()
                             }
                         }
                     }
-                } catch (e: Exception) {
-                    fullSwingStatus = "Ошибка чтения FullSwing: " + (e.message ?: "неизвестная ошибка")
-                    lastFullSwingFetchAt = System.currentTimeMillis()
-                    rebuildExternalPriceLevels()
-                } finally {
-                    fullSwingFetchInProgress = false
-                    rebuildExternalPriceLevels()
                 }
             }
         })
+    }
+
+    // Получает уже отрисованный текст страницы. OkHttp видит только HTML-оболочку,
+    // поэтому для этой страницы нужен настоящий JS-движок Android WebView.
+    private fun startFullSwingWebViewFallback() {
+        if (destroyed || selectedSymbol != "BTCUSDT") {
+            fullSwingFetchInProgress = false
+            return
+        }
+        fullSwingWebView?.let {
+            try { it.stopLoading(); it.destroy() } catch (_: Exception) {}
+        }
+        val webView = WebView(this)
+        fullSwingWebView = webView
+        webView.settings.javaScriptEnabled = true
+        webView.settings.domStorageEnabled = true
+        webView.settings.loadsImagesAutomatically = false
+        webView.settings.blockNetworkImage = true
+        webView.settings.allowFileAccess = false
+        webView.settings.allowContentAccess = false
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String) {
+                super.onPageFinished(view, url)
+                if (view !== fullSwingWebView || destroyed) return
+                pollFullSwingWebView(view, 0)
+            }
+        }
+        webView.loadUrl("https://www.fullswing.ai/levels/bitcoin")
+    }
+
+    private fun pollFullSwingWebView(view: WebView, attempt: Int) {
+        if (destroyed || view !== fullSwingWebView) return
+        view.evaluateJavascript("(function(){return document.body ? document.body.innerText : '';})()") { encoded ->
+            if (destroyed || view !== fullSwingWebView) return@evaluateJavascript
+            val pageText = try {
+                JSONArray("[" + encoded + "]").optString(0, "")
+            } catch (_: Exception) { "" }
+            val hasAllPeriods =
+                Regex("""Daily\\s+(?:from\\s+)?\\d{4}-\\d{2}""", RegexOption.IGNORE_CASE).containsMatchIn(pageText) &&
+                Regex("""Weekly\\s+(?:from\\s+)?\\d{4}-\\d{2}""", RegexOption.IGNORE_CASE).containsMatchIn(pageText) &&
+                Regex("""Monthly\\s+(?:from\\s+)?\\d{4}-\\d{2}""", RegexOption.IGNORE_CASE).containsMatchIn(pageText)
+            if (hasAllPeriods) {
+                val parsed = parseFullSwingLevels(pageText.replace(Regex("\\s+"), " "), currentPrice)
+                if (hasAnyPriceLevel(parsed)) {
+                    finishFullSwingFetch(parsed, null)
+                    return@evaluateJavascript
+                }
+            }
+            if (attempt < 30) {
+                handler.postDelayed({ pollFullSwingWebView(view, attempt + 1) }, 500L)
+            } else {
+                val reason = if (pageText.isBlank()) "WebView не получил текст страницы"
+                    else "таблица Daily/Weekly/Monthly не появилась после ожидания; текст=" + pageText.take(240)
+                finishFullSwingFetch(null, "FullSwing DEBUG: " + reason)
+            }
+        }
+    }
+
+    private fun finishFullSwingFetch(parsed: PriceLevels?, error: String?) {
+        handler.post {
+            if (destroyed) return@post
+            if (parsed != null && hasAnyPriceLevel(parsed)) {
+                fullSwingPriceLevels = parsed
+                fullSwingUpdatedAt = parsed.updatedAt.ifBlank { "—" }
+                fullSwingStatus = "FullSwing: дневные/недельные/месячные уровни получены"
+            } else if (!error.isNullOrBlank()) {
+                fullSwingStatus = error
+            }
+            lastFullSwingFetchAt = System.currentTimeMillis()
+            fullSwingFetchInProgress = false
+            fullSwingWebView?.let {
+                try { it.stopLoading(); it.destroy() } catch (_: Exception) {}
+            }
+            fullSwingWebView = null
+            rebuildExternalPriceLevels()
+        }
     }
 
     private fun parseFullSwingLevels(pageText: String, price: Double): PriceLevels {
@@ -4099,6 +4194,12 @@ class MainActivity : Activity() {
         handler.removeCallbacks(liveCandleTask)
 
         stopLiquidityEngine()
+        fullSwingWebView?.apply {
+            stopLoading()
+            (parent as? android.view.ViewGroup)?.removeView(this)
+            destroy()
+        }
+        fullSwingWebView = null
         liquidityWebView?.apply {
             stopLoading()
             removeJavascriptInterface("BTCMonitorBridge")
