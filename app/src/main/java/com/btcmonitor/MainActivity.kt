@@ -2639,8 +2639,9 @@ class MainActivity : Activity() {
                             .replace(Regex("(?i)</t[dh]>"), " ")
                             .replace(Regex("(?i)</tr>"), "\n")
                         @Suppress("DEPRECATION")
-                        val pageText = (if (Build.VERSION.SDK_INT >= 24) {
-                            Html.fromHtml(normalizedHtml, Html.FROM_HTML_MODE_LEGACY)
+                        val tierRowPattern = Regex("""(Daily|Weekly|Monthly)\s+(?:from\s+)?\d{4}-\d{2}""", RegexOption.IGNORE_CASE)
+                        val sourceText = if (tierRowPattern.containsMatchIn(renderedText)) renderedText else normalized
+                        val pageText = sourceText.replace(Regex("\\s+"), " ")
                         } else {
                             Html.fromHtml(normalizedHtml)
                             .replace(Regex("\\s+"), " ")
