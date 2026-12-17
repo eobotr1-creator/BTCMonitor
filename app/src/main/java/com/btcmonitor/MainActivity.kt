@@ -3481,6 +3481,10 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.rgb(18, 18, 18))
             setPadding(dp(18), dp(8), dp(18), dp(8))
+            // Позволяет выделять и копировать диагностику и уровни долгим нажатием.
+            setTextIsSelectable(true)
+            isLongClickable = true
+            linksClickable = true
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle("Источники ценовых уровней")
