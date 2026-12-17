@@ -50,7 +50,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-requested continuous cryptocurrency price monitoring and price alerts" />
+                android:value="User-requested continuous cryptocurrency forecast and price monitoring, with optional price alerts" />
         </service>
 
     </application>
