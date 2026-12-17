@@ -1968,9 +1968,9 @@ class MainActivity : Activity() {
             ?: price * 0.0008).coerceAtLeast(price * 0.00015)
         val atrPercent = atr / price
         val holdMillis = when {
-            atrPercent < 0.00045 -> 4L * 60_000L
-            atrPercent < 0.00100 -> 6L * 60_000L
-            else -> 9L * 60_000L
+            atrPercent < 0.00045 -> 5L * 60_000L
+            atrPercent < 0.00100 -> 8L * 60_000L
+            else -> 12L * 60_000L
         }
         val buffer = max(atr * 0.12, price * 0.00015)
 
