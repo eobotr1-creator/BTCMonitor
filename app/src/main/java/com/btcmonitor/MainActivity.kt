@@ -2968,7 +2968,7 @@ class MainActivity : Activity() {
         // depend on whitespace or on the percentage being attached to the Pivot cell.
         // Locate each tier row, then read its five dollar-denominated pivot values.
         val tierMatches = Regex(
-            """(Daily|Weekly|Monthly)\\s+from\\s+(\\d{4}-\\d{2}(?:-\\d{2})?)""",
+            """(Daily|Weekly|Monthly)\s+from\s+(\d{4}-\d{2}(?:-\d{2})?)""",
             RegexOption.IGNORE_CASE
         ).findAll(pageText).toList()
         val labels = listOf("S2", "S1", "Pivot", "R1", "R2")
@@ -2976,7 +2976,7 @@ class MainActivity : Activity() {
             val rowStart = tier.range.last + 1
             val rowEnd = tierMatches.getOrNull(index + 1)?.range?.first ?: pageText.length
             val rowText = pageText.substring(rowStart, rowEnd)
-            val values = Regex("""\\$\\s*([0-9][0-9,]*(?:\\.[0-9]+)?)""")
+            val values = Regex("""\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)""")
                 .findAll(rowText)
                 .mapNotNull { it.groupValues[1].replace(",", "").toDoubleOrNull() }
                 .toList()
