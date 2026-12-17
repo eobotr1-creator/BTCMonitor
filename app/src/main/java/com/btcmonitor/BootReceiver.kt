@@ -17,6 +17,20 @@ class BootReceiver : BroadcastReceiver() {
             Context.MODE_PRIVATE
         )
 
+        // Восстанавливаем независимую службу сбора прогнозов,
+        // проверки исходов и калибровки после перезагрузки телефона.
+        try {
+            val analysisIntent = Intent(context, MarketAnalysisService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ContextCompat.startForegroundService(context, analysisIntent)
+            } else {
+                context.startService(analysisIntent)
+            }
+        } catch (_: Exception) {
+            // Android может ограничить запуск; START_STICKY и следующий запуск
+            // приложения восстановят службу при первой разрешённой возможности.
+        }
+
         // Восстанавливаем периодические уведомления.
         listOf(5, 15, 30, 60).forEach { minutes ->
             if (preferences.getBoolean("notify_$minutes", false)) {
