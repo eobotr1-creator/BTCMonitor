@@ -2903,7 +2903,13 @@ class MainActivity : Activity() {
         if (fullSwingFetchInProgress || (!force && now - lastFullSwingFetchAt < 60L * 60L * 1000L)) return
         fullSwingFetchInProgress = true
         val request = Request.Builder().url("https://www.fullswing.ai/levels/bitcoin")
-            .header("User-Agent", "BTCMonitor/2.3 (Android)").build()
+            // Ask for browser-style server-rendered markup, not a reduced bot response.
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Cache-Control", "no-cache")
+            .header("Referer", "https://www.fullswing.ai/")
+            .build()
         client.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: java.io.IOException) {
                 fullSwingFetchInProgress = false
@@ -2921,14 +2927,25 @@ class MainActivity : Activity() {
                             return
                         }
                         val html = it.body?.string() ?: return
-                        val normalized = html.replace(Regex("(?i)</t[dh]>"), " ")
-                            .replace(Regex("(?i)</tr>"), " ").replace(Regex("(?i)</h[1-6]>"), " ")
+                        // Keep raw markup as well as decoded text: pivot rows may be in
+                        // table cells, JSON-LD, or framework hydration data.
+                        val normalized = html
+                            .replace(Regex("(?i)</t[dh]>"), " | ")
+                            .replace(Regex("(?i)</tr>"), "\\n")
+                            .replace(Regex("(?i)</h[1-6]>"), "\\n")
+                            .replace("&dollar;", "$")
+                            .replace("&#36;", "$")
+                            .replace("\\\\u0024", "$")
+                            .replace("\\\\u003c", "<")
+                            .replace("\\\\u003e", ">")
                         @Suppress("DEPRECATION")
-                        val pageText = (if (Build.VERSION.SDK_INT >= 24)
+                        val renderedText = (if (Build.VERSION.SDK_INT >= 24)
                             Html.fromHtml(normalized, Html.FROM_HTML_MODE_LEGACY)
-                        else Html.fromHtml(normalized)).toString().replace(Regex("\\s+"), " ")
-                        val fullSwingReferencePrice = currentPrice.takeIf { it > 0.0 } ?: 
-                            Regex("Price at update\\s*\\$([0-9,]+)", RegexOption.IGNORE_CASE)
+                        else Html.fromHtml(normalized)).toString()
+                        val pageText = (renderedText + "\\n" + normalized)
+                            .replace(Regex("\\\\s+"), " ")
+                        val fullSwingReferencePrice = currentPrice.takeIf { it > 0.0 } ?:
+                            Regex("Price at update\\\\s*\\\\$([0-9,]+)", RegexOption.IGNORE_CASE)
                                 .find(pageText)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
                         val parsed = parseFullSwingLevels(pageText, fullSwingReferencePrice)
                         fullSwingPriceLevels = parsed
@@ -2974,25 +2991,31 @@ class MainActivity : Activity() {
         // FullSwing may render the pivot table as separate HTML cells. Do not
         // depend on whitespace or on the percentage being attached to the Pivot cell.
         // Locate each tier row, then read its five dollar-denominated pivot values.
+        // FullSwing's table can be flattened differently depending on the
+        // server response. Accept optional "from" while requiring a tier + date.
         val tierMatches = Regex(
-            """(Daily|Weekly|Monthly)\s+from\s+(\d{4}-\d{2}(?:-\d{2})?)""",
+            """(Daily|Weekly|Monthly)\\s+(?:from\\s+)?(\\d{4}-\\d{2}(?:-\\d{2})?)""",
             RegexOption.IGNORE_CASE
         ).findAll(pageText).toList()
         if (tierMatches.isEmpty())
-            return PriceLevels(updatedAt = updatedAt, sourceDiagnostics = "FullSwing DEBUG: Daily/Weekly/Monthly from не найдены; дата=" + updatedAt + "; текст: " + pageText.take(220))
+            return PriceLevels(updatedAt = updatedAt, sourceDiagnostics =
+                "FullSwing DEBUG: таблица Daily/Weekly/Monthly не найдена в HTML/JSON; дата=" +
+                    updatedAt + "; получено символов=" + pageText.length +
+                    "; фрагмент: " + pageText.take(320))
         val labels = listOf("S2", "S1", "Pivot", "R1", "R2")
         tierMatches.forEachIndexed { index, tier ->
             val rowStart = tier.range.last + 1
             val rowEnd = tierMatches.getOrNull(index + 1)?.range?.first ?: pageText.length
             val rowText = pageText.substring(rowStart, rowEnd)
-            val values = Regex("""\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)""")
+            val values = Regex("""\\$\\s*([0-9][0-9,]*(?:\\.[0-9]+)?)""")
                 .findAll(rowText)
                 .mapNotNull { it.groupValues[1].replace(",", "").toDoubleOrNull() }
+                .filter { it.isFinite() && it > 0.0 }
                 .toList()
             if (values.size >= 5) {
                 for (i in 0..4) {
                     val value = values[i]
-                    if (value > 0.0 && value.isFinite() && value != price)
+                    if (value != price)
                         candidates.add(Candidate(value, tier.groupValues[1] + " from " + tier.groupValues[2], labels[i]))
                 }
             }
