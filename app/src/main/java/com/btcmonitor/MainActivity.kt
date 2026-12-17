@@ -3792,27 +3792,56 @@ class MainActivity : Activity() {
         val now = System.currentTimeMillis()
         val horizon = forecastHorizonMillis.getOrNull(horizonIndex) ?: return
         val key = "$selectedSymbol:$name:$horizonIndex"
-        val throttle = (horizon / 3L).coerceAtLeast(5L * 60_000L)
-        if (now - (forecastRecordThrottle[key] ?: 0L) < throttle) return
-        forecastRecordThrottle[key] = now
         val low = zoneLow?.takeIf { it > 0.0 } ?: level
         val high = zoneHigh?.takeIf { it >= low } ?: level
-        val journal = readForecastJournal()
-        journal.put(JSONObject().apply {
-            put("symbol", selectedSymbol)
-            put("name", name)
-            put("horizonIndex", horizonIndex)
-            put("support", support)
-            put("level", level)
-            put("zoneLow", low)
-            put("zoneHigh", high)
-            put("sourcePrice", currentPrice)
-            put("probability", probability)
-            put("createdAt", now)
-            put("expiryAt", now + horizon)
-            put("evaluated", false)
-        })
-        saveForecastJournal(journal)
+
+        // Persist the latest valid forecast template. The foreground service
+        // uses this snapshot to keep collecting independent samples after the
+        // Activity has been destroyed.
+        synchronized(ForecastJournalLock) {
+            val snapshots = try {
+                JSONObject(preferences.getString("forecast_latest_snapshot_v1", "{}") ?: "{}")
+            } catch (_: Exception) { JSONObject() }
+            val previous = snapshots.optJSONObject(key)
+            snapshots.put(key, JSONObject().apply {
+                put("symbol", selectedSymbol)
+                put("name", name)
+                put("horizonIndex", horizonIndex)
+                put("support", support)
+                put("level", level)
+                put("zoneLow", low)
+                put("zoneHigh", high)
+                put("sourcePrice", currentPrice)
+                put("probability", probability)
+                put("updatedAt", now)
+                put("lastRecordedAt", previous?.optLong("lastRecordedAt", 0L) ?: 0L)
+            })
+            preferences.edit().putString("forecast_latest_snapshot_v1", snapshots.toString()).apply()
+
+            val throttle = (horizon / 3L).coerceAtLeast(5L * 60_000L)
+            val lastRecordedAt = previous?.optLong("lastRecordedAt", 0L) ?: 0L
+            if (now - lastRecordedAt < throttle) return
+            forecastRecordThrottle[key] = now
+            snapshots.optJSONObject(key)?.put("lastRecordedAt", now)
+            preferences.edit().putString("forecast_latest_snapshot_v1", snapshots.toString()).apply()
+
+            val journal = readForecastJournal()
+            journal.put(JSONObject().apply {
+                put("symbol", selectedSymbol)
+                put("name", name)
+                put("horizonIndex", horizonIndex)
+                put("support", support)
+                put("level", level)
+                put("zoneLow", low)
+                put("zoneHigh", high)
+                put("sourcePrice", currentPrice)
+                put("probability", probability)
+                put("createdAt", now)
+                put("expiryAt", now + horizon)
+                put("evaluated", false)
+            })
+            saveForecastJournal(journal)
+        }
     }
 
     private fun forecastLearningDiagnostics(): String {
