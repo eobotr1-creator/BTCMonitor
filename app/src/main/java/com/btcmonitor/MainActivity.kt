@@ -1894,6 +1894,12 @@ class MainActivity : Activity() {
         val signalTime: Long
     )
 
+    // Режимы: 0 — нейтральный; 1/2 — зелёный постоянно/мигает;
+    // 3/4 — красный постоянно/мигает.
+    private var lampBandKey = ""
+    private var lampBandStartedAt = 0L
+    private val lampPriceSamples = mutableListOf<Pair<Long, Double>>()
+
     private fun setConfirmationLamp(mode: Int, status: String) {
         confirmationStatusText = status
         val lamp = confirmationLampView ?: return
@@ -1903,15 +1909,24 @@ class MainActivity : Activity() {
         }
         confirmationLampMode = mode
         lamp.clearAnimation()
-        val color = if (mode == 0) Color.rgb(135, 135, 135) else Color.rgb(0, 235, 90)
+        val color = when (mode) {
+            1, 2 -> Color.rgb(0, 235, 90)
+            3, 4 -> Color.rgb(255, 45, 45)
+            else -> Color.rgb(135, 135, 135)
+        }
+        val stroke = when (mode) {
+            1, 2 -> Color.rgb(0, 150, 55)
+            3, 4 -> Color.rgb(160, 20, 20)
+            else -> Color.rgb(90, 90, 90)
+        }
         lamp.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(color)
-            setStroke(dp(1), if (mode == 0) Color.rgb(90, 90, 90) else Color.rgb(0, 150, 55))
+            setStroke(dp(1), stroke)
         }
         lamp.contentDescription = status
-        if (mode == 1) {
-            lamp.startAnimation(AlphaAnimation(0.25f, 1f).apply {
+        if (mode == 2 || mode == 4) {
+            lamp.startAnimation(AlphaAnimation(0.20f, 1f).apply {
                 duration = 650
                 repeatMode = Animation.REVERSE
                 repeatCount = Animation.INFINITE
@@ -1919,89 +1934,138 @@ class MainActivity : Activity() {
         }
     }
 
-    // 1H обнаруживает подтверждённый пробой/отскок, 4H подтверждает устойчивость.
-    // В расчёт попадают только полностью закрытые свечи Binance.
+    // Закрепление оценивается адаптивно по волатильности и серии реальных
+    // 15-секундных наблюдений. Часовые уровни здесь только читаются, не меняются.
     private fun evaluateUpsideConfirmation() {
         if (selectedSymbol != "BTCUSDT") {
-            upsideConfirmation = null
+            lampBandKey = ""
+            lampPriceSamples.clear()
             setConfirmationLamp(0, "Сигнал доступен только для BTC/USDT")
             return
         }
 
-        val now = System.currentTimeMillis()
-        val oneHour = timeframeCandles["1h"]
-            ?.filter { it.time + 3_600_000L <= now }
-            ?.sortedBy { it.time } ?: emptyList()
-        val fourHour = timeframeCandles["4h"]
-            ?.filter { it.time + 14_400_000L <= now }
-            ?.sortedBy { it.time } ?: emptyList()
-
-        if (oneHour.size < 3 || fourHour.size < 2) {
-            setConfirmationLamp(0, "Ожидание достаточной истории закрытых свечей 1H и 4H")
-            return
-        }
-
-        val a = oneHour[oneHour.lastIndex - 2]
-        val b = oneHour[oneHour.lastIndex - 1]
-        val last = oneHour.last()
+        val price = currentPrice
         val levels = activePriceLevels
-        var active = upsideConfirmation
-
-        // Сигнал сохраняется, пока закрытые часовые свечи удерживаются выше уровня.
-        if (active != null && last.close < active.level) {
-            active = null
-            upsideConfirmation = null
-        }
-
-        if (active == null) {
-            val resistances = listOf("R1" to levels.r1, "R2" to levels.r2, "R3" to levels.r3)
-                .filter { it.second != null }.map { it.first to it.second!! }
-            val supports = listOf("S1" to levels.s1, "S2" to levels.s2, "S3" to levels.s3)
-                .filter { it.second != null }.map { it.first to it.second!! }
-
-            // Пробой: час закрывается над сопротивлением, следующая свеча удерживает уровень.
-            val breakout = resistances.firstOrNull { (_, level) ->
-                a.close <= level && b.close > level &&
-                    last.close > level && last.low >= level * 0.997 &&
-                    last.close > last.open
-            }
-            if (breakout != null) {
-                active = UpsideConfirmation(breakout.second, breakout.first, "Пробой сопротивления", last.time)
-            } else {
-                // Отскок: тест поддержки, закрытие над ней и последующее удержание с ростом.
-                val bounce = supports.firstOrNull { (_, level) ->
-                    b.low <= level * 1.003 && b.close > level &&
-                        last.low >= level * 0.997 && last.close > level &&
-                        last.close > b.close && last.close > last.open
-                }
-                if (bounce != null) {
-                    active = UpsideConfirmation(bounce.second, bounce.first, "Отскок от поддержки", last.time)
-                }
-            }
-            upsideConfirmation = active
-        }
-
-        if (active == null) {
-            setConfirmationLamp(0, "Нет подтверждённого часового пробоя или отскока от поддержки")
+        if (price <= 0.0 || !hasAnyPriceLevel(levels)) {
+            setConfirmationLamp(0, "Ожидание текущей цены и уровней S1–S3/R1–R3")
             return
         }
 
-        val previous4h = fourHour[fourHour.lastIndex - 1]
-        val last4h = fourHour.last()
-        val fourHourBullish = last4h.close > last4h.open &&
-            last4h.close > previous4h.close &&
-            last4h.close > active.level
-        val base = "${active.source} ${active.levelName} (${formatPrice(active.level)}); 1H закрепление подтверждено"
-        if (fourHourBullish) {
-            setConfirmationLamp(2, "$base. 4H подтверждает рост")
-        } else {
-            val conflict = last4h.close < last4h.open && last4h.close < previous4h.close
-            setConfirmationLamp(1, if (conflict) {
-                "$base, но 4H пока против роста"
-            } else {
-                "$base, 4H ещё не подтвердил рост"
-            })
+        val now = System.currentTimeMillis()
+        val oneMinute = timeframeCandles["1m"]
+            ?.filter { it.time + 60_000L <= now }
+            ?.sortedBy { it.time }
+            ?.takeLast(20) ?: emptyList()
+        val recentOneMinute = oneMinute.takeLast(14)
+        val trueRanges = recentOneMinute.mapIndexed { index, candle ->
+            val previousClose = if (index == 0) candle.open else recentOneMinute[index - 1].close
+            max(candle.high - candle.low, max(
+                kotlin.math.abs(candle.high - previousClose),
+                kotlin.math.abs(candle.low - previousClose)
+            ))
         }
+        val atr = (trueRanges.average().takeIf { it.isFinite() && it > 0.0 }
+            ?: price * 0.0008).coerceAtLeast(price * 0.00015)
+        val atrPercent = atr / price
+        val holdMillis = when {
+            atrPercent < 0.00045 -> 4L * 60_000L
+            atrPercent < 0.00100 -> 6L * 60_000L
+            else -> 9L * 60_000L
+        }
+        val buffer = max(atr * 0.12, price * 0.00015)
+
+        val rLevels = listOf("R1" to levels.r1, "R2" to levels.r2, "R3" to levels.r3)
+            .mapNotNull { (name, value) -> value?.let { name to it } }
+            .sortedBy { it.second }
+        val sLevels = listOf("S1" to levels.s1, "S2" to levels.s2, "S3" to levels.s3)
+            .mapNotNull { (name, value) -> value?.let { name to it } }
+            .sortedByDescending { it.second }
+
+        val upBand = rLevels.lastOrNull { price > it.second }
+        val downBand = sLevels.lastOrNull { price < it.second }
+
+        val side: Int
+        val levelName: String
+        val level: Double
+        val bandKey: String
+        if (upBand != null && (downBand == null ||
+                kotlin.math.abs(price - upBand.second) <= kotlin.math.abs(price - downBand.second))) {
+            side = 1
+            levelName = upBand.first
+            level = upBand.second
+            bandKey = "UP:$levelName"
+        } else if (downBand != null) {
+            side = -1
+            levelName = downBand.first
+            level = downBand.second
+            bandKey = "DOWN:$levelName"
+        } else {
+            lampBandKey = ""
+            lampBandStartedAt = 0L
+            lampPriceSamples.clear()
+            setConfirmationLamp(0, "Цена находится между ближайшими уровнями поддержки и сопротивления")
+            return
+        }
+
+        // Вход в новый диапазон или пробой следующего уровня запускает новый отсчёт.
+        if (bandKey != lampBandKey) {
+            lampBandKey = bandKey
+            lampBandStartedAt = now
+            lampPriceSamples.clear()
+        }
+        lampPriceSamples.add(now to price)
+        lampPriceSamples.removeAll { now - it.first > 15L * 60_000L }
+
+        val sampleCount = lampPriceSamples.size
+        val elapsed = now - lampBandStartedAt
+        val requiredSamples = (holdMillis / 15_000L * 0.75).toInt().coerceAtLeast(8)
+        val threshold = if (side > 0) level + buffer else level - buffer
+        val beyondSamples = lampPriceSamples.count { (_, samplePrice) ->
+            if (side > 0) samplePrice > threshold else samplePrice < threshold
+        }
+        val stableRatio = if (sampleCount == 0) 0.0 else beyondSamples.toDouble() / sampleCount
+
+        val firstPart = lampPriceSamples.take((sampleCount / 3).coerceAtLeast(1))
+        val lastPart = lampPriceSamples.takeLast((sampleCount / 3).coerceAtLeast(1))
+        val firstAverage = firstPart.map { it.second }.average()
+        val lastAverage = lastPart.map { it.second }.average()
+        val directionalMove = if (side > 0) lastAverage - firstAverage else firstAverage - lastAverage
+        val momentumConfirmed = directionalMove >= max(atr * 0.08, price * 0.00008)
+
+        val recentWindow = lampPriceSamples.filter { now - it.first <= holdMillis * 2L / 3L }
+        val latestStillBeyond = if (side > 0) price > threshold else price < threshold
+        val pullbackOk = if (side > 0) {
+            val recentHigh = recentWindow.maxOfOrNull { it.second } ?: price
+            price >= recentHigh - atr * 0.65
+        } else {
+            val recentLow = recentWindow.minOfOrNull { it.second } ?: price
+            price <= recentLow + atr * 0.65
+        }
+
+        val confirmed = elapsed >= holdMillis &&
+            sampleCount >= requiredSamples &&
+            stableRatio >= 0.80 &&
+            latestStillBeyond &&
+            momentumConfirmed &&
+            pullbackOk
+
+        val holdMinutes = holdMillis / 60_000L
+        val rangeText = if (side > 0) "выше $levelName" else "ниже $levelName"
+        val directionText = if (side > 0) "роста" else "снижения"
+        val status = if (confirmed) {
+            "Закрепление $rangeText подтверждено: удержание 80%+, импульс $directionText; окно $holdMinutes мин"
+        } else {
+            "Пробой $rangeText; проверка закрепления $holdMinutes мин, удержание ${(stableRatio * 100).toInt()}%"
+        }
+        setConfirmationLamp(
+            when {
+                side > 0 && confirmed -> 2
+                side > 0 -> 1
+                confirmed -> 4
+                else -> 3
+            },
+            status
+        )
     }
 
     private val confirmationCheckTask = object : Runnable {
