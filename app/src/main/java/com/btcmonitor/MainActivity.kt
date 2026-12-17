@@ -3851,8 +3851,8 @@ class MainActivity : Activity() {
             item != null && item.optString("symbol") == selectedSymbol &&
                 !item.optBoolean("evaluated", false)
         }
-        return "Самопроверка прогнозов (журнал хранится на телефоне):\\n" +
-            lines.joinToString("\\n") + "\\nОжидают проверки: " + pending + ".\\n" +
+        return "Самопроверка прогнозов (журнал хранится на телефоне):\n" +
+            lines.joinToString("\n") + "\nОжидают проверки: " + pending + ".\n" +
             "Коррекция независимая для каждого из 6 уровней на каждом из 5 горизонтов; " +
             "включается после 8 завершённых не нейтральных событий."
     }
