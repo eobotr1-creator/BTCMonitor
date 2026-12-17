@@ -222,6 +222,9 @@ class MainActivity : Activity() {
     // 1m -> 15m; 5m -> 1h; 15m -> 4h; 1h -> 24h.
     private val forecastTimeframes = listOf("1m", "5m", "15m", "1h")
     private val forecastBarsAhead = listOf(15, 12, 16, 24)
+    private val forecastTimeframeMillis = listOf(
+        60_000L, 5L * 60_000L, 15L * 60_000L, 60L * 60_000L
+    )
 
     // Persistent forecast journal and horizon-specific outcome calibration.
     private val forecastLearningKey = "forecast_learning_v1"
@@ -2002,6 +2005,7 @@ class MainActivity : Activity() {
         override fun run() {
             if (!destroyed) {
                 evaluateUpsideConfirmation()
+                evaluatePendingForecasts()
                 handler.postDelayed(this, 15_000L)
             }
         }
@@ -2608,8 +2612,10 @@ class MainActivity : Activity() {
             .trim()
         val patterns = listOf(
             "MMMM d, yyyy h:mm a", "MMM d, yyyy h:mm a",
+            "MMMM d, yyyy, h:mm a", "MMM d, yyyy, h:mm a",
             "d MMMM yyyy", "d MMM yyyy",
             "MMMM d, yyyy HH:mm", "MMM d, yyyy HH:mm",
+            "MMMM d, yyyy, HH:mm", "MMM d, yyyy, HH:mm",
             "MMMM d, yyyy", "MMM d, yyyy",
             "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm"
         )
@@ -2697,9 +2703,11 @@ class MainActivity : Activity() {
                 val strength = match.groupValues[4]
                 val touches = match.groupValues[5].toIntOrNull() ?: 0
                 if (!value.isFinite() || value <= 0.0) return@forEach
-                val isSupport = name.startsWith("S")
-                if ((isSupport && value < price) || (!isSupport && value > price)) {
-                    candidates.add(CoinLoreLevel(name, value, frame, strength, touches))
+                // Сторона уровня определяется относительно текущей цены, а не
+                // старой метки S/R: после пробоя бывшая поддержка может стать сопротивлением.
+                val normalizedName = (if (value < price) "S" else "R") + name.drop(1)
+                if (value != price) {
+                    candidates.add(CoinLoreLevel(normalizedName, value, frame, strength, touches))
                 }
             }
         }
@@ -3408,33 +3416,66 @@ class MainActivity : Activity() {
 
     private fun evaluatePendingForecasts() {
         val journal = readForecastJournal()
-        if (journal.length() == 0 || currentPrice <= 0.0) return
+        if (journal.length() == 0) return
         val now = System.currentTimeMillis()
         var changed = false
         for (i in 0 until journal.length()) {
             val item = journal.optJSONObject(i) ?: continue
             if (item.optBoolean("evaluated", false) || item.optString("symbol") != selectedSymbol) continue
+
+            val horizonIndex = item.optInt("horizonIndex", -1)
+            val timeframe = forecastTimeframes.getOrNull(horizonIndex) ?: continue
+            val intervalMillis = forecastTimeframeMillis.getOrNull(horizonIndex) ?: continue
+            val createdAt = item.optLong("createdAt", 0L)
             val expiryAt = item.optLong("expiryAt", Long.MAX_VALUE)
-            if (now < expiryAt) continue
-            // If the app was asleep long after the horizon ended, do not score
-            // today's price as though it were the price at the forecast deadline.
-            if (now - expiryAt > 15L * 60_000L) {
-                item.put("evaluated", true)
-                item.put("evaluatedAt", now)
-                item.put("outcomeBreak", JSONObject.NULL)
-                changed = true
-                continue
-            }
-            val support = item.optBoolean("support", false)
+            if (createdAt <= 0L || now < expiryAt) continue
+
             val low = item.optDouble("zoneLow", item.optDouble("level", 0.0))
             val high = item.optDouble("zoneHigh", item.optDouble("level", 0.0))
-            if (low <= 0.0 || high <= 0.0) continue
-            val broke = if (support) currentPrice < low * 0.9985 else currentPrice > high * 1.0015
-            val bounced = if (support) currentPrice > high * 1.003 else currentPrice < low * 0.997
+            if (low <= 0.0 || high < low) continue
+
+            // Score the forecast from closed Binance candles covering its own
+            // prediction window, never from the later live price at app wake-up.
+            val history = timeframeCandles[timeframe]?.toList()
+                ?.sortedBy { it.time }
+                ?: continue
+            val window = history.filter {
+                it.time >= createdAt &&
+                    it.time + intervalMillis <= expiryAt &&
+                    it.time + intervalMillis <= now
+            }
+            if (window.isEmpty()) continue
+
+            val support = item.optBoolean("support", false)
+            var outcome: Boolean? = null
+            for (bar in window) {
+                val broke = if (support) {
+                    bar.low <= low * 0.9985
+                } else {
+                    bar.high >= high * 1.0015
+                }
+                val bounced = if (support) {
+                    bar.high >= high * 1.003
+                } else {
+                    bar.low <= low * 0.997
+                }
+                // If both thresholds were crossed inside one candle, their
+                // order is unknowable from OHLC data; keep the sample neutral.
+                if (broke && bounced) {
+                    outcome = null
+                    break
+                }
+                if (broke || bounced) {
+                    outcome = broke
+                    break
+                }
+            }
+
             item.put("evaluated", true)
             item.put("evaluatedAt", now)
-            item.put("outcomeBreak", if (broke xor bounced) broke else JSONObject.NULL)
-            item.put("outcomePrice", currentPrice)
+            item.put("outcomeBreak", outcome ?: JSONObject.NULL)
+            item.put("outcomePrice", window.last().close)
+            item.put("evaluationMethod", "closed_ohlc_first_event")
             changed = true
         }
         if (changed) saveForecastJournal(journal)
@@ -3586,7 +3627,13 @@ class MainActivity : Activity() {
         // Не подменяем отсутствующую историю другим таймфреймом:
         // иначе горизонты снова начнут считать одно и то же.
         val timeframe = forecastTimeframes.getOrNull(horizonIndex) ?: return null
-        val history = timeframeCandles[timeframe]?.toList() ?: return null
+        val intervalMillis = forecastTimeframeMillis.getOrNull(horizonIndex) ?: return null
+        val now = System.currentTimeMillis()
+        // Binance klines include the currently forming candle. It must not
+        // enter historical outcomes, momentum, or volatility calculations.
+        val history = timeframeCandles[timeframe]?.toList()
+            ?.filter { it.time + intervalMillis <= now }
+            ?: return null
         val barsAhead = forecastBarsAhead.getOrNull(horizonIndex) ?: return null
         if (history.size <= barsAhead + 20) return null
 
@@ -3991,6 +4038,10 @@ private class ProbabilityBarView(
         color = secondColor
         style = Paint.Style.FILL
     }
+    private val neutralPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(65, 65, 65)
+        style = Paint.Style.FILL
+    }
     private val clipPath = Path()
 
     // null означает, что проверенной статистики пока недостаточно.
@@ -4019,12 +4070,15 @@ private class ProbabilityBarView(
         val saveCount = canvas.save()
         canvas.clipPath(clipPath)
 
-        // Значение процента задаёт долю первого цвета.
-        // R: зелёный растёт от 0% к 100%, красный уменьшается.
-        // S: красный растёт от 0% к 100%, зелёный уменьшается.
-        // Пока данных недостаточно, сохраняем прежнее отображение 50/50,
-        // а надпись процента остаётся «—».
-        val value = probability ?: 50f
+        // Отсутствие расчёта не должно выглядеть как реальная вероятность 50/50.
+        if (probability == null) {
+            canvas.drawRoundRect(bounds, height / 2f, height / 2f, neutralPaint)
+            canvas.restoreToCount(saveCount)
+            return
+        }
+
+        // R: зелёный означает пробой вверх; S: красный означает пробой вниз.
+        val value = probability!!
         val splitX = width * value / 100f
 
         if (splitX > 0f) {
