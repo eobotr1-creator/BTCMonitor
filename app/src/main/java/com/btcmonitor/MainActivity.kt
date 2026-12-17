@@ -2945,7 +2945,7 @@ class MainActivity : Activity() {
                         val pageText = (renderedText + "\\n" + normalized)
                             .replace(Regex("\\\\s+"), " ")
                         val fullSwingReferencePrice = currentPrice.takeIf { it > 0.0 } ?:
-                            Regex("Price at update\\\\s*\\\\$([0-9,]+)", RegexOption.IGNORE_CASE)
+                            Regex("Price at update\\s*\\$([0-9,]+)", RegexOption.IGNORE_CASE)
                                 .find(pageText)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
                         val parsed = parseFullSwingLevels(pageText, fullSwingReferencePrice)
                         fullSwingPriceLevels = parsed
