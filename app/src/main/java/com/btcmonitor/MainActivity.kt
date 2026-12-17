@@ -2936,7 +2936,7 @@ class MainActivity : Activity() {
                                 fullSwingUpdatedAt = parsed.updatedAt.ifBlank { "—" }
                                 fullSwingStatus = if (hasAnyPriceLevel(parsed))
                                     "FullSwing: дневные/недельные/месячные уровни получены"
-                                else "FullSwing: свежие уровни не распознаны"
+                                else parsed.sourceDiagnostics.ifBlank { "FullSwing: уровни не распознаны; причина неизвестна" }
                                 lastFullSwingFetchAt = System.currentTimeMillis()
                                 rebuildExternalPriceLevels()
                             }
@@ -2955,13 +2955,15 @@ class MainActivity : Activity() {
     }
 
     private fun parseFullSwingLevels(pageText: String, price: Double): PriceLevels {
-        if (price <= 0.0) return PriceLevels()
+        if (price <= 0.0) return PriceLevels(sourceDiagnostics = "FullSwing DEBUG: текущая цена недоступна")
         val dateMatch = Regex("""Updated\s+(\d{1,2}\s+[A-Za-z]+\s+\d{4})""", RegexOption.IGNORE_CASE).find(pageText)
         val updatedAt = dateMatch?.groupValues?.get(1) ?: ""
         val timestamp = updatedAt.takeIf { it.isNotBlank() }?.let { parseCoinLoreTimestamp(it) }
         val now = System.currentTimeMillis()
-        if (timestamp == null || timestamp > now + 15L * 60_000L || now - timestamp > 48L * 60L * 60L * 1000L)
-            return PriceLevels(updatedAt = updatedAt, sourceDiagnostics = "FullSwing: дата отсутствует/устарела — исключён")
+        if (timestamp == null)
+            return PriceLevels(updatedAt = updatedAt, sourceDiagnostics = "FullSwing DEBUG: дата Updated не найдена/не распознана; текст: " + pageText.take(180))
+        if (timestamp > now + 15L * 60_000L || now - timestamp > 48L * 60L * 60L * 1000L)
+            return PriceLevels(updatedAt = updatedAt, sourceDiagnostics = "FullSwing DEBUG: дата устарела: " + updatedAt)
         data class Candidate(val value: Double, val frame: String, val label: String)
         val candidates = mutableListOf<Candidate>()
         // FullSwing may render the pivot table as separate HTML cells. Do not
@@ -2971,6 +2973,8 @@ class MainActivity : Activity() {
             """(Daily|Weekly|Monthly)\s+from\s+(\d{4}-\d{2}(?:-\d{2})?)""",
             RegexOption.IGNORE_CASE
         ).findAll(pageText).toList()
+        if (tierMatches.isEmpty())
+            return PriceLevels(updatedAt = updatedAt, sourceDiagnostics = "FullSwing DEBUG: Daily/Weekly/Monthly from не найдены; дата=" + updatedAt + "; текст: " + pageText.take(220))
         val labels = listOf("S2", "S1", "Pivot", "R1", "R2")
         tierMatches.forEachIndexed { index, tier ->
             val rowStart = tier.range.last + 1
@@ -3008,6 +3012,10 @@ class MainActivity : Activity() {
         }
         val supports = selectPeriodTiers(candidates.filter { it.value < price }, true)
         val resistances = selectPeriodTiers(candidates.filter { it.value > price }, false)
+        if (candidates.isEmpty())
+            return PriceLevels(updatedAt = updatedAt, sourceDiagnostics = "FullSwing DEBUG: строки найдены (" + tierMatches.size + "), но долларовые значения не извлечены; текст: " + pageText.take(260))
+        if (supports.isEmpty() && resistances.isEmpty())
+            return PriceLevels(updatedAt = updatedAt, sourceDiagnostics = "FullSwing DEBUG: найдено значений=" + candidates.size + ", но все вне цены " + formatPrice(price))
         val evidence = mutableMapOf<String, LevelEvidence>()
         fun add(name: String, c: Candidate) {
             evidence[name] = LevelEvidence(
