@@ -15,14 +15,17 @@ class PriceAlertRestartReceiver : BroadcastReceiver() {
         if (intent?.action != PriceAlertService.ACTION_RESTART_PRICE_ALERT) return
 
         val prefs = context.getSharedPreferences("btc_settings", Context.MODE_PRIVATE)
-        if (!prefs.getBoolean(PriceAlertService.PREF_ENABLED, false)) return
+        val monitorEnabled = prefs.getBoolean(PriceAlertService.PREF_MONITOR_ENABLED, true)
+        val alertEnabled = prefs.getBoolean(PriceAlertService.PREF_ENABLED, false)
+        if (!monitorEnabled && !alertEnabled) return
 
-        val target = prefs.getString(PriceAlertService.PREF_TARGET, "")
-            ?.toDoubleOrNull() ?: return
-        val symbol = prefs.getString(PriceAlertService.PREF_SYMBOL, "BTCUSDT")
-            ?: "BTCUSDT"
-
-        if (target <= 0.0 || !symbol.matches(Regex("[A-Z0-9]{5,15}"))) return
+        if (alertEnabled) {
+            val target = prefs.getString(PriceAlertService.PREF_TARGET, "")
+                ?.toDoubleOrNull() ?: return
+            val symbol = prefs.getString(PriceAlertService.PREF_SYMBOL, "BTCUSDT")
+                ?: "BTCUSDT"
+            if (target <= 0.0 || !symbol.matches(Regex("[A-Z0-9]{5,15}"))) return
+        }
 
         try {
             val serviceIntent = Intent(context, PriceAlertService::class.java)
