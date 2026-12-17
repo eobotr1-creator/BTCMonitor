@@ -4232,6 +4232,29 @@ class MainActivity : Activity() {
             }
         }
 
+        // Дополнительная проверка направления по независимым площадкам.
+        // Учитываем только свежие закрытые свечи; отсутствие/устаревание данных
+        // не превращается в нейтральный выдуманный сигнал.
+        if (horizonIndex >= 2) {
+            val crossFrame = if (horizonIndex == 2) "1h" else "1h"
+            val venueSignals = crossExchangeCandles.entries.mapNotNull { (venue, frames) ->
+                val series = frames[crossFrame]?.filter { it.time + 60L * 60_000L <= now }
+                    ?: return@mapNotNull null
+                if (series.size < 5) return@mapNotNull null
+                val last = series.last()
+                if (now - (last.time + 60L * 60_000L) > 3L * 60L * 60_000L) return@mapNotNull null
+                val reference = series[series.lastIndex - 4].close
+                if (reference <= 0.0 || last.close <= 0.0) return@mapNotNull null
+                val move = (last.close - reference) / reference
+                if (abs(move) < 0.0002) 0.0 else if (move > 0.0) 1.0 else -1.0
+            }
+            if (venueSignals.isNotEmpty()) {
+                val directional = if (isSupport) -1.0 else 1.0
+                val consensus = venueSignals.average() * directional
+                probability += consensus * min(3.0, venueSignals.size * 1.5)
+            }
+        }
+
         // Волатильность также берётся из собственного таймфрейма прогноза.
         val volatilityBars = when (horizonIndex) {
             0 -> 30
