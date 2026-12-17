@@ -2007,6 +2007,11 @@ class MainActivity : Activity() {
             if (!destroyed) {
                 evaluateUpsideConfirmation()
                 evaluatePendingForecasts()
+                // Уровни остаются замороженными на час, но вероятности
+                // пересчитываются по новой цене и свежим данным каждые 15 секунд.
+                if (::s1View.isInitialized && hasAnyPriceLevel(activePriceLevels)) {
+                    showSupportResistance(activePriceLevels)
+                }
                 handler.postDelayed(this, 15_000L)
             }
         }
