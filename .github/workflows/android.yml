@@ -9,6 +9,7 @@ on:
       - performance/async-liquidity-processing
       - audit/fix-forecast-data-integrity
       - fix/external-level-depth-tiers
+      - feature/independent-level-probabilities
 
 jobs:
   build:
