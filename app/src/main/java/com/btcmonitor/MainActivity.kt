@@ -2964,13 +2964,28 @@ class MainActivity : Activity() {
             return PriceLevels(updatedAt = updatedAt, sourceDiagnostics = "FullSwing: дата отсутствует/устарела — исключён")
         data class Candidate(val value: Double, val frame: String, val label: String)
         val candidates = mutableListOf<Candidate>()
-        val row = Regex("((?:Daily|Weekly) from \\d{4}-\\d{2}-\\d{2}|Monthly from \\d{4}-\\d{2})\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)(?:[+-]?[0-9.]+%)?\\s+\\$([0-9,]+)\\s+\\$([0-9,]+)", RegexOption.IGNORE_CASE)
-        row.findAll(pageText).forEach { m ->
-            val labels = listOf("S2", "S1", "Pivot", "R1", "R2")
-            for (i in 0..4) {
-                val value = m.groupValues[i + 2].replace(",", "").toDoubleOrNull() ?: continue
-                if (value > 0.0 && value.isFinite() && value != price)
-                    candidates.add(Candidate(value, m.groupValues[1], labels[i]))
+        // FullSwing may render the pivot table as separate HTML cells. Do not
+        // depend on whitespace or on the percentage being attached to the Pivot cell.
+        // Locate each tier row, then read its five dollar-denominated pivot values.
+        val tierMatches = Regex(
+            """(Daily|Weekly|Monthly)\\s+from\\s+(\\d{4}-\\d{2}(?:-\\d{2})?)""",
+            RegexOption.IGNORE_CASE
+        ).findAll(pageText).toList()
+        val labels = listOf("S2", "S1", "Pivot", "R1", "R2")
+        tierMatches.forEachIndexed { index, tier ->
+            val rowStart = tier.range.last + 1
+            val rowEnd = tierMatches.getOrNull(index + 1)?.range?.first ?: pageText.length
+            val rowText = pageText.substring(rowStart, rowEnd)
+            val values = Regex("""\\$\\s*([0-9][0-9,]*(?:\\.[0-9]+)?)""")
+                .findAll(rowText)
+                .mapNotNull { it.groupValues[1].replace(",", "").toDoubleOrNull() }
+                .toList()
+            if (values.size >= 5) {
+                for (i in 0..4) {
+                    val value = values[i]
+                    if (value > 0.0 && value.isFinite() && value != price)
+                        candidates.add(Candidate(value, tier.groupValues[1] + " from " + tier.groupValues[2], labels[i]))
+                }
             }
         }
         fun selectPeriodTiers(input: List<Candidate>, support: Boolean): List<Candidate> {
