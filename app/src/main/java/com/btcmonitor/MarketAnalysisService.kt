@@ -107,6 +107,7 @@ class MarketAnalysisService : Service() {
 
         val now = System.currentTimeMillis()
         collectBackgroundForecasts(prefs, symbol, currentPrice, now)
+        collectBackgroundReachForecasts(prefs, symbol, currentPrice, now)
 
         val histories = mutableMapOf<String, List<LearningCandle>>()
         for (frame in TIMEFRAMES) {
@@ -117,6 +118,7 @@ class MarketAnalysisService : Service() {
             if (parsed.isNotEmpty()) histories[frame] = parsed
         }
         evaluateExpiredForecasts(prefs, symbol, histories, now)
+        evaluateExpiredReachForecasts(prefs, symbol, histories, now)
         updateCalibration(prefs, symbol, now)
         prefs.edit()
             .putLong("forecast_background_last_cycle", now)
@@ -188,6 +190,118 @@ class MarketAnalysisService : Service() {
                 prefs.edit().putString(SNAPSHOT_KEY, snapshots.toString()).apply()
             }
         }
+    }
+
+    // Separate collector for probability-of-reaching forecasts. It intentionally
+    // writes to its own journal and never changes the breakout/bounce journal.
+    private fun collectBackgroundReachForecasts(
+        prefs: android.content.SharedPreferences,
+        symbol: String,
+        currentPrice: Double,
+        now: Long
+    ) {
+        synchronized(ForecastJournalLock) {
+            val snapshots = try {
+                JSONObject(prefs.getString(REACH_SNAPSHOT_KEY, "{}") ?: "{}")
+            } catch (_: Exception) { JSONObject() }
+            val journal = readReachJournal(prefs)
+            var changed = false
+            val keys = snapshots.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val snapshot = snapshots.optJSONObject(key) ?: continue
+                if (snapshot.optString("symbol") != symbol) continue
+                val updatedAt = snapshot.optLong("updatedAt", 0L)
+                if (updatedAt <= 0L || now - updatedAt > SNAPSHOT_MAX_AGE_MS) continue
+                val name = snapshot.optString("name")
+                val index = snapshot.optInt("horizonIndex", -1)
+                if (name !in LEVEL_NAMES || index !in 0..4) continue
+                val horizon = HORIZONS[index]
+                val throttle = (horizon / 3L).coerceAtLeast(MIN_RECORD_INTERVAL_MS)
+                val last = snapshot.optLong("lastRecordedAt", 0L)
+                if (now - last < throttle) continue
+                val level = snapshot.optDouble("level", 0.0)
+                val low = snapshot.optDouble("zoneLow", level)
+                val high = snapshot.optDouble("zoneHigh", level)
+                val probability = snapshot.optDouble("probability", Double.NaN)
+                if (level <= 0.0 || low <= 0.0 || high < low ||
+                    !probability.isFinite() || probability !in 0.0..100.0) continue
+                journal.put(JSONObject().apply {
+                    put("symbol", symbol); put("name", name); put("horizonIndex", index)
+                    put("level", level); put("zoneLow", low); put("zoneHigh", high)
+                    put("probability", probability); put("createdAt", now)
+                    put("expiryAt", now + horizon); put("evaluated", false)
+                    put("recordedBy", "background_service")
+                })
+                snapshot.put("lastRecordedAt", now)
+                changed = true
+            }
+            if (changed) {
+                saveReachJournal(prefs, journal)
+                prefs.edit().putString(REACH_SNAPSHOT_KEY, snapshots.toString()).apply()
+            }
+        }
+    }
+
+    private fun evaluateExpiredReachForecasts(
+        prefs: android.content.SharedPreferences,
+        symbol: String,
+        histories: Map<String, List<LearningCandle>>,
+        now: Long
+    ) {
+        synchronized(ForecastJournalLock) {
+            val journal = readReachJournal(prefs)
+            var changed = false
+            for (i in 0 until journal.length()) {
+                val item = journal.optJSONObject(i) ?: continue
+                if (item.optBoolean("evaluated", false) ||
+                    item.optString("symbol") != symbol) continue
+                val index = item.optInt("horizonIndex", -1)
+                if (index !in 0..4) continue
+                val createdAt = item.optLong("createdAt", 0L)
+                val expiryAt = item.optLong("expiryAt", Long.MAX_VALUE)
+                if (createdAt <= 0L || now < expiryAt) continue
+                val low = item.optDouble("zoneLow", item.optDouble("level", 0.0))
+                val high = item.optDouble("zoneHigh", item.optDouble("level", 0.0))
+                if (low <= 0.0 || high < low) continue
+                val interval = FORECAST_INTERVALS[index]
+                val history = histories[FORECAST_TIMEFRAMES[index]]?.sortedBy { it.time } ?: continue
+                val deadline = history.firstOrNull {
+                    it.time >= createdAt && it.time + interval >= expiryAt &&
+                        it.time + interval <= now
+                } ?: continue
+                val cutoff = deadline.time + interval
+                val window = history.filter {
+                    it.time >= createdAt && it.time + interval <= cutoff &&
+                        it.time + interval <= now
+                }
+                if (window.isEmpty()) continue
+                // Reached means price traded into/through the published level zone.
+                // Not reached is a miss only for this reach forecast.
+                val reached = window.any { it.low <= high && it.high >= low }
+                item.put("evaluated", true)
+                item.put("evaluatedAt", now)
+                item.put("outcomeReached", reached)
+                item.put("outcomeReason", if (reached) "zone_reached" else "zone_not_reached")
+                item.put("evaluationMethod", "closed_ohlc_zone_touch")
+                changed = true
+            }
+            if (changed) saveReachJournal(prefs, journal)
+        }
+    }
+
+    private fun readReachJournal(prefs: android.content.SharedPreferences): JSONArray =
+        try { JSONArray(prefs.getString(REACH_JOURNAL_KEY, "[]") ?: "[]") }
+        catch (_: Exception) { JSONArray() }
+
+    private fun saveReachJournal(
+        prefs: android.content.SharedPreferences,
+        journal: JSONArray
+    ) {
+        val trimmed = JSONArray()
+        val start = (journal.length() - MAX_JOURNAL_ITEMS).coerceAtLeast(0)
+        for (i in start until journal.length()) journal.optJSONObject(i)?.let { trimmed.put(it) }
+        prefs.edit().putString(REACH_JOURNAL_KEY, trimmed.toString()).apply()
     }
 
     private fun evaluateExpiredForecasts(
@@ -420,6 +534,8 @@ class MarketAnalysisService : Service() {
         private const val NOTIFICATION_ID = 7340
         private const val JOURNAL_KEY = "forecast_learning_v2"
         private const val SNAPSHOT_KEY = "forecast_latest_snapshot_v1"
+        private const val REACH_JOURNAL_KEY = "forecast_reach_learning_v1"
+        private const val REACH_SNAPSHOT_KEY = "forecast_reach_latest_v1"
         private const val CALIBRATION_KEY = "forecast_calibration_v1"
         private const val MAX_JOURNAL_ITEMS = 600
         private const val MIN_CALIBRATION_SAMPLES = 8
