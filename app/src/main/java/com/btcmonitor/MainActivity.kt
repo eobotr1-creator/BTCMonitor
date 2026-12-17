@@ -3683,6 +3683,7 @@ class MainActivity : Activity() {
     }
 
     private fun evaluatePendingForecasts() {
+        synchronized(ForecastJournalLock) {
         val journal = readForecastJournal()
         if (journal.length() == 0) return
         val now = System.currentTimeMillis()
@@ -3756,6 +3757,7 @@ class MainActivity : Activity() {
             changed = true
         }
         if (changed) saveForecastJournal(journal)
+        }
     }
 
     // Independent calibration for each exact level (S1/S2/S3/R1/R2/R3)
