@@ -3969,6 +3969,64 @@ class MainActivity : Activity() {
         return (1.0 - absorption).coerceIn(0.0, 1.0)
     }
 
+    // Вероятность ДОСТИЖЕНИЯ зоны считается отдельно от условного пробоя.
+    // Основа — доля исторических окон того же таймфрейма, в которых зона была
+    // достигнута за соответствующий горизонт; текущая дистанция и волатильность
+    // корректируют перенос исторической частоты на текущую рыночную ситуацию.
+    private fun calculateReachProbability(
+        levelPrice: Double?,
+        horizonIndex: Int,
+        levelStrength: Int?,
+        zoneLow: Double?,
+        zoneHigh: Double?
+    ): Double? {
+        val level = levelPrice?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+        val price = currentPrice.takeIf { it > 0.0 } ?: return null
+        val timeframe = forecastTimeframes.getOrNull(horizonIndex) ?: return null
+        val interval = forecastTimeframeMillis.getOrNull(horizonIndex) ?: return null
+        val barsAhead = forecastBarsAhead.getOrNull(horizonIndex) ?: return null
+        val now = System.currentTimeMillis()
+        val history = timeframeCandles[timeframe]?.toList()
+            ?.filter { it.time + interval <= now } ?: return null
+        if (history.size <= barsAhead + 30) return null
+
+        val low = zoneLow?.takeIf { it > 0.0 } ?: level
+        val high = zoneHigh?.takeIf { it >= low } ?: level
+        var reached = 0
+        var samples = 0
+        val stride = max(1, barsAhead / 5)
+        var i = 2
+        while (i + barsAhead < history.size) {
+            val future = history.subList(i + 1, i + barsAhead + 1)
+            val didReach = future.any { it.low <= high && it.high >= low }
+            if (didReach) reached++
+            samples++
+            i += stride
+        }
+        if (samples < 5) return null
+        val historicalRate = reached.toDouble() / samples.toDouble() * 100.0
+
+        val volatilityBars = history.takeLast(min(30, history.size))
+        val volatility = volatilityBars.zipWithNext().mapNotNull { (a, b) ->
+            if (a.close > 0.0) abs(b.close - a.close) / a.close else null
+        }.average().takeIf { it.isFinite() && it > 0.0 } ?: return null
+        val distance = when {
+            price in low..high -> 0.0
+            price < low -> (low - price) / level
+            else -> (price - high) / level
+        }
+        val scale = (volatility * kotlin.math.sqrt(barsAhead.toDouble()) * 2.5)
+            .coerceAtLeast(0.001)
+        val proximity = kotlin.math.exp(-distance / scale).coerceIn(0.05, 1.0)
+        val sampleConfidence = samples.toDouble() / (samples + 20.0)
+        val neutralPrior = 50.0
+        val empirical = neutralPrior * (1.0 - sampleConfidence) +
+            historicalRate * sampleConfidence
+        val strengthAdjustment = (((levelStrength ?: 50) - 50) * 0.08).coerceIn(-4.0, 4.0)
+        val adjusted = 50.0 + (empirical - 50.0 + strengthAdjustment) * proximity
+        return if (distance == 0.0) 99.0 else adjusted.coerceIn(1.0, 99.0)
+    }
+
     private fun calculateDirectionalProbability(
         levelPrice: Double?,
         isSupport: Boolean,
@@ -4170,11 +4228,16 @@ class MainActivity : Activity() {
                     levelPrice, support, index, levelStrengths[name], zone.first, zone.second
                 )
                 val probability = rawProbability?.let { calibratedProbability(it, index, name) }
+                val reachProbability = calculateReachProbability(
+                    levelPrice, index, levelStrengths[name], zone.first, zone.second
+                )
                 if (probability != null && levelPrice != null) {
                     recordForecast(name, index, support, levelPrice, zone.first, zone.second, probability)
                 }
                 percentages.getOrNull(index)?.apply {
-                    text = probability?.let { "${it.toInt()}%" } ?: "—"
+                    text = if (probability != null && reachProbability != null) {
+                        "${probability.toInt()}% / ${reachProbability.toInt()}%"
+                    } else "— / —"
                     setTextColor(
                         if (probability == null) Color.LTGRAY
                         else if (support) red else green
