@@ -3439,9 +3439,18 @@ class MainActivity : Activity() {
             val history = timeframeCandles[timeframe]?.toList()
                 ?.sortedBy { it.time }
                 ?: continue
+            // Wait for the first fully closed candle whose close reaches or
+            // passes the deadline. This avoids scoring a forecast prematurely
+            // when its expiry falls between candle boundaries.
+            val deadlineBar = history.firstOrNull {
+                it.time >= createdAt &&
+                    it.time + intervalMillis >= expiryAt &&
+                    it.time + intervalMillis <= now
+            } ?: continue
+            val evaluationCutoff = deadlineBar.time + intervalMillis
             val window = history.filter {
                 it.time >= createdAt &&
-                    it.time + intervalMillis <= expiryAt &&
+                    it.time + intervalMillis <= evaluationCutoff &&
                     it.time + intervalMillis <= now
             }
             if (window.isEmpty()) continue
