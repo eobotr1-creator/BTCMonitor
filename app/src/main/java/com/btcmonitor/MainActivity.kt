@@ -3758,15 +3758,19 @@ class MainActivity : Activity() {
         if (changed) saveForecastJournal(journal)
     }
 
-    private fun calibratedProbability(raw: Double, horizonIndex: Int, support: Boolean): Double {
+    // Independent calibration for each exact level (S1/S2/S3/R1/R2/R3)
+    // and forecast horizon. Neutral outcomes are excluded from the sample.
+    private fun calibratedProbability(raw: Double, horizonIndex: Int, levelName: String): Double {
         val journal = readForecastJournal()
         var count = 0
         var residualSum = 0.0
+        val support = levelName.startsWith("S")
         for (i in 0 until journal.length()) {
             val item = journal.optJSONObject(i) ?: continue
             if (!item.optBoolean("evaluated", false) ||
                 item.optString("symbol") != selectedSymbol ||
                 item.optInt("horizonIndex", -1) != horizonIndex ||
+                item.optString("name") != levelName ||
                 item.optBoolean("support", false) != support ||
                 item.isNull("outcomeBreak")) continue
             val predicted = item.optDouble("probability", Double.NaN)
@@ -3814,30 +3818,43 @@ class MainActivity : Activity() {
     private fun forecastLearningDiagnostics(): String {
         val journal = readForecastJournal()
         val lines = mutableListOf<String>()
-        forecastHorizons.forEachIndexed { index, label ->
-            var total = 0
-            var correct = 0
-            var neutral = 0
-            for (i in 0 until journal.length()) {
-                val item = journal.optJSONObject(i) ?: continue
-                if (item.optString("symbol") != selectedSymbol ||
-                    item.optInt("horizonIndex", -1) != index ||
-                    !item.optBoolean("evaluated", false)) continue
-                if (item.isNull("outcomeBreak")) { neutral++; continue }
-                total++
-                val predictedBreak = item.optDouble("probability", 50.0) >= 50.0
-                if (predictedBreak == item.optBoolean("outcomeBreak")) correct++
+        val levelNames = listOf("S1", "S2", "S3", "R1", "R2", "R3")
+        forecastHorizons.forEachIndexed { index, horizonLabel ->
+            lines += "— $horizonLabel —"
+            levelNames.forEach { levelName ->
+                var total = 0
+                var correct = 0
+                var neutral = 0
+                for (i in 0 until journal.length()) {
+                    val item = journal.optJSONObject(i) ?: continue
+                    if (item.optString("symbol") != selectedSymbol ||
+                        item.optInt("horizonIndex", -1) != index ||
+                        item.optString("name") != levelName ||
+                        !item.optBoolean("evaluated", false)) continue
+                    if (item.isNull("outcomeBreak")) {
+                        neutral++
+                        continue
+                    }
+                    total++
+                    val predictedBreak = item.optDouble("probability", 50.0) >= 50.0
+                    if (predictedBreak == item.optBoolean("outcomeBreak")) correct++
+                }
+                val accuracy = if (total > 0) "точность " + (correct * 100 / total) + "%"
+                    else "точность —"
+                val learningStatus = if (total >= 8) "коррекция активна"
+                    else "до коррекции " + (8 - total)
+                lines += "$levelName: проверено $total, $accuracy, нейтральных $neutral, $learningStatus"
             }
-            val accuracy = if (total > 0) "точность " + (correct * 100 / total) + "%" else "точность —"
-            lines += label + ": проверено " + total + ", " + accuracy + ", нейтральных " + neutral
         }
         val pending = (0 until journal.length()).count { i ->
             val item = journal.optJSONObject(i)
-            item != null && item.optString("symbol") == selectedSymbol && !item.optBoolean("evaluated", false)
+            item != null && item.optString("symbol") == selectedSymbol &&
+                !item.optBoolean("evaluated", false)
         }
-        return "Самопроверка прогнозов (журнал хранится на телефоне):\n" +
-            lines.joinToString("\n") + "\nОжидают проверки: " + pending + ".\n" +
-            "Коррекция включается после 8 завершённых событий на каждый горизонт и тип уровня."
+        return "Самопроверка прогнозов (журнал хранится на телефоне):\\n" +
+            lines.joinToString("\\n") + "\\nОжидают проверки: " + pending + ".\\n" +
+            "Коррекция независимая для каждого из 6 уровней на каждом из 5 горизонтов; " +
+            "включается после 8 завершённых не нейтральных событий."
     }
 
     private fun calculateOrderBookBreakPressure(
@@ -4089,7 +4106,7 @@ class MainActivity : Activity() {
                 val rawProbability = calculateDirectionalProbability(
                     levelPrice, support, index, levelStrengths[name], zone.first, zone.second
                 )
-                val probability = rawProbability?.let { calibratedProbability(it, index, support) }
+                val probability = rawProbability?.let { calibratedProbability(it, index, name) }
                 if (probability != null && levelPrice != null) {
                     recordForecast(name, index, support, levelPrice, zone.first, zone.second, probability)
                 }
