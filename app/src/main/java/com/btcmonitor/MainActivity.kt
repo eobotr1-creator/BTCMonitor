@@ -217,20 +217,21 @@ class MainActivity : Activity() {
     @Volatile private var crossExchangeStatus = "Ожидание Bybit и OKX"
     private val forecastPercentViews = mutableMapOf<String, MutableList<TextView>>()
     private val forecastBarViews = mutableMapOf<String, MutableList<ProbabilityBarView>>()
-    private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа")
+    private val forecastHorizons = listOf("15 мин", "1 час", "4 часа", "24 часа", "48 часов")
     // Каждый горизонт использует собственный набор свечей Binance:
-    // 1m -> 15m; 5m -> 1h; 15m -> 4h; 1h -> 24h.
-    private val forecastTimeframes = listOf("1m", "5m", "15m", "1h")
-    private val forecastBarsAhead = listOf(15, 12, 16, 24)
+    // 1m -> 15m; 5m -> 1h; 15m -> 4h; 1h -> 24h и 48h.
+    private val forecastTimeframes = listOf("1m", "5m", "15m", "1h", "1h")
+    private val forecastBarsAhead = listOf(15, 12, 16, 24, 48)
     private val forecastTimeframeMillis = listOf(
-        60_000L, 5L * 60_000L, 15L * 60_000L, 60L * 60_000L
+        60_000L, 5L * 60_000L, 15L * 60_000L, 60L * 60_000L, 60L * 60_000L
     )
 
     // Persistent forecast journal and horizon-specific outcome calibration.
     private val forecastLearningKey = "forecast_learning_v1"
     private val forecastRecordThrottle = ConcurrentHashMap<String, Long>()
     private val forecastHorizonMillis = listOf(
-        15L * 60_000L, 60L * 60_000L, 4L * 60L * 60_000L, 24L * 60L * 60_000L
+        15L * 60_000L, 60L * 60_000L, 4L * 60L * 60_000L,
+        24L * 60L * 60_000L, 48L * 60L * 60_000L
     )
 
     private val green = Color.rgb(0, 235, 90)
@@ -2612,10 +2613,8 @@ class MainActivity : Activity() {
             .trim()
         val patterns = listOf(
             "MMMM d, yyyy h:mm a", "MMM d, yyyy h:mm a",
-            "MMMM d, yyyy, h:mm a", "MMM d, yyyy, h:mm a",
             "d MMMM yyyy", "d MMM yyyy",
             "MMMM d, yyyy HH:mm", "MMM d, yyyy HH:mm",
-            "MMMM d, yyyy, HH:mm", "MMM d, yyyy, HH:mm",
             "MMMM d, yyyy", "MMM d, yyyy",
             "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm"
         )
@@ -2703,11 +2702,9 @@ class MainActivity : Activity() {
                 val strength = match.groupValues[4]
                 val touches = match.groupValues[5].toIntOrNull() ?: 0
                 if (!value.isFinite() || value <= 0.0) return@forEach
-                // Сторона уровня определяется относительно текущей цены, а не
-                // старой метки S/R: после пробоя бывшая поддержка может стать сопротивлением.
-                val normalizedName = (if (value < price) "S" else "R") + name.drop(1)
-                if (value != price) {
-                    candidates.add(CoinLoreLevel(normalizedName, value, frame, strength, touches))
+                val isSupport = name.startsWith("S")
+                if ((isSupport && value < price) || (!isSupport && value > price)) {
+                    candidates.add(CoinLoreLevel(name, value, frame, strength, touches))
                 }
             }
         }
@@ -3740,7 +3737,8 @@ class MainActivity : Activity() {
             0 -> 5   // 5 минут на минутном графике
             1 -> 6   // 30 минут на 5m
             2 -> 4   // 1 час на 15m
-            else -> 3 // 3 часа на 1h
+            3 -> 3   // 3 часа на 1h
+            else -> 6 // 6 часов на 1h для горизонта 48h
         }
         if (history.size > momentumBars) {
             val reference = history[history.lastIndex - momentumBars].close
@@ -3757,7 +3755,8 @@ class MainActivity : Activity() {
             0 -> 30
             1 -> 24
             2 -> 16
-            else -> 12
+            3 -> 12
+            else -> 24
         }
         val recent = history.takeLast(volatilityBars)
         val recentVolatility = if (recent.size >= 2) {
