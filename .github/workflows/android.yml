@@ -9,6 +9,7 @@ on:
       - performance/async-liquidity-processing
       - audit/fix-forecast-data-integrity
       - fix/external-level-depth-tiers
+      - fix/background-forecast-refresh-15s
 
 jobs:
   build:
