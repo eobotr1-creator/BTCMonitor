@@ -2621,6 +2621,7 @@ class MainActivity : Activity() {
         val patterns = listOf(
             "MMMM d, yyyy h:mm a", "MMM d, yyyy h:mm a",
             "d MMMM yyyy", "d MMM yyyy",
+            "MMMM d, yyyy, HH:mm", "MMM d, yyyy, HH:mm",
             "MMMM d, yyyy HH:mm", "MMM d, yyyy HH:mm",
             "MMMM d, yyyy", "MMM d, yyyy",
             "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm"
@@ -2796,12 +2797,22 @@ class MainActivity : Activity() {
                 ((cluster.minPrice - pad).coerceAtLeast(0.0) to (cluster.maxPrice + pad))
         }
 
-        val supports = (0..2).map { selected(supportClusters, it) }
-        val resistances = (0..2).map { selected(resistanceClusters, it) }
+        // Keep the full distance profile from all fresh timeframes:
+        // nearest, middle-distance and farthest real clusters.
+        // This prevents three nearby hourly levels from crowding out weekly levels.
+        fun selectDepthClusters(clusters: List<Cluster>): List<Cluster> {
+            if (clusters.isEmpty()) return emptyList()
+            val indexes = listOf(0, (clusters.size - 1) / 2, clusters.lastIndex).distinct()
+            return indexes.map { clusters[it] }
+        }
+        val selectedSupports = selectDepthClusters(supportClusters)
+        val selectedResistances = selectDepthClusters(resistanceClusters)
+        val supports = (0..2).map { selected(selectedSupports, it) }
+        val resistances = (0..2).map { selected(selectedResistances, it) }
         val evidence = mutableMapOf<String, LevelEvidence>()
         (0..2).forEach { index ->
-            supportClusters.getOrNull(index)?.let { evidence["S" + (index + 1)] = makeEvidence(it) }
-            resistanceClusters.getOrNull(index)?.let { evidence["R" + (index + 1)] = makeEvidence(it) }
+            selectedSupports.getOrNull(index)?.let { evidence["S" + (index + 1)] = makeEvidence(it) }
+            selectedResistances.getOrNull(index)?.let { evidence["R" + (index + 1)] = makeEvidence(it) }
         }
 
         return PriceLevels(
@@ -2911,7 +2922,10 @@ class MainActivity : Activity() {
                 if (chosen.size >= 3) break
                 if (chosen.none { abs(it.value - candidate.value) < 0.000001 }) chosen.add(candidate)
             }
-            return chosen.take(3)
+            // The source may list Daily/Weekly/Monthly in any price order.
+            // Sort by actual distance from spot so S1/R1 are always nearest.
+            return if (support) chosen.take(3).sortedByDescending { it.value }
+                else chosen.take(3).sortedBy { it.value }
         }
         val supports = selectPeriodTiers(candidates.filter { it.value < price }, true)
         val resistances = selectPeriodTiers(candidates.filter { it.value > price }, false)
@@ -2950,15 +2964,6 @@ class MainActivity : Activity() {
         }
         collect(coinLorePriceLevels,"CoinLore"); collect(fullSwingPriceLevels,"FullSwing AI")
         data class Cluster(val items: MutableList<Candidate>) {
-            val timeframeTier: Int get() {
-                val details = items.joinToString(" ") { it.evidence.details }.lowercase()
-                return when {
-                    details.contains("monthly") -> 4
-                    details.contains("weekly") -> 3
-                    details.contains("daily") -> 2
-                    else -> 1
-                }
-            }
             val value: Double get() {
                 val w=items.map { (when(it.evidence.strength){"Strong"->2.0;"Medium"->1.4;else->1.0}) * if(it.source=="FullSwing AI") 1.2 else 1.0 }
                 return items.mapIndexed { i,c -> c.value*w[i] }.sum()/w.sum().coerceAtLeast(0.001)
@@ -2978,29 +2983,22 @@ class MainActivity : Activity() {
             val out=mutableListOf<Cluster>()
             sorted.forEach { c ->
                 val last=out.lastOrNull()
-                if(last!=null && abs(c.value-last.value)/last.value.coerceAtLeast(1.0)<=0.0025) last.items.add(c)
+                if(last!=null && abs(c.value-last.value)/last.value.coerceAtLeast(1.0)<=0.0040) last.items.add(c)
                 else out.add(Cluster(mutableListOf(c)))
             }
             return out
         }
-        fun chooseDepthTiers(input: List<Cluster>, descending: Boolean): List<Cluster> {
+        // Select by distance, not by the source's S1/S2/S3 label or timeframe.
+        // S1/R1 = nearest; S2/R2 = middle-distance; S3/R3 = farthest available.
+        // Candidate prices remain weighted averages of independent sources inside each cluster.
+        fun chooseDistanceTiers(input: List<Cluster>, descending: Boolean): List<Cluster> {
             val ordered = if (descending) input.sortedByDescending { it.value } else input.sortedBy { it.value }
-            val remaining = ordered.toMutableList()
-            val chosen = mutableListOf<Cluster>()
-            if (remaining.isNotEmpty()) chosen.add(remaining.removeAt(0))
-            while (chosen.size < 3 && remaining.isNotEmpty()) {
-                val previousTier = chosen.last().timeframeTier
-                val next = remaining.firstOrNull { it.timeframeTier > previousTier }
-                    ?: remaining.firstOrNull()
-                if (next != null) {
-                    chosen.add(next)
-                    remaining.remove(next)
-                }
-            }
-            return chosen
+            if (ordered.isEmpty()) return emptyList()
+            val indexes = listOf(0, (ordered.size - 1) / 2, ordered.lastIndex).distinct()
+            return indexes.map { ordered[it] }
         }
-        val s=chooseDepthTiers(makeClusters(supports,true),true)
-        val r=chooseDepthTiers(makeClusters(resistances,false),false)
+        val s=chooseDistanceTiers(makeClusters(supports,true),true)
+        val r=chooseDistanceTiers(makeClusters(resistances,false),false)
         val v=mutableMapOf<String,Double?>(); val lo=mutableMapOf<String,Double?>(); val hi=mutableMapOf<String,Double?>()
         val ev=mutableMapOf<String,LevelEvidence>()
         fun put(n:String,c:Cluster?){if(c!=null){v[n]=c.value;lo[n]=c.low;hi[n]=c.high;ev[n]=c.evidence}}
@@ -3252,6 +3250,7 @@ class MainActivity : Activity() {
                 append("\nМодель уровней: внешние значения CoinLore — исходные ориентиры.")
                 append("\nБиржевые свечи и Pivot Points только уточняют внешнюю цену при совпадении в пределах 0,6%; самостоятельные уровни из них не создаются.")
                 append("\nФиксация: публикация раз в 60 минут; между публикациями уровни неподвижны.")
+                append("\nВыбор глубины: S1/R1 — ближайшие; S2/R2 — средние; S3/R3 — самые дальние доступные внешние зоны.") 
                 append("\nПроцентных ограничений расстояния между S1/S2/S3 и R1/R2/R3 нет.")
                 append("\nРыночных совпадений: ").append(marketPoints.size)
                 append("; другие биржи: ").append(crossExchangeStatus)
@@ -3284,7 +3283,7 @@ class MainActivity : Activity() {
     private fun loadFrozenPriceLevels(): PriceLevels? {
         frozenPriceLevelsAt = 0L
         if (selectedSymbol != "BTCUSDT") return null
-        val raw = preferences.getString("frozen_btc_levels_v1", null) ?: return null
+        val raw = preferences.getString("frozen_btc_levels_v2", null) ?: return null
         return try {
             val obj = JSONObject(raw)
             fun number(key: String): Double? {
@@ -3329,7 +3328,7 @@ class MainActivity : Activity() {
             putNumber("r3Low", levels.r3Low); putNumber("r3High", levels.r3High)
             obj.put("updatedAt", levels.updatedAt)
             obj.put("frozenAt", frozenPriceLevelsAt.takeIf { it > 0L } ?: System.currentTimeMillis())
-            preferences.edit().putString("frozen_btc_levels_v1", obj.toString()).apply()
+            preferences.edit().putString("frozen_btc_levels_v2", obj.toString()).apply()
         } catch (_: Exception) {
         }
     }
