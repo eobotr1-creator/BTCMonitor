@@ -368,6 +368,8 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
             setBackgroundColor(black)
             setPadding(dp(2), dp(5), dp(2), dp(5))
         }
@@ -599,6 +601,8 @@ class MainActivity : Activity() {
         val levelsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.TOP
+            clipChildren = false
+            clipToPadding = false
             setBackgroundColor(black)
             setPadding(0, 0, 0, dp(2))
         }
@@ -652,6 +656,8 @@ class MainActivity : Activity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
                 setPadding(0, 0, 0, 0)
             }
 
@@ -672,6 +678,8 @@ class MainActivity : Activity() {
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
             }
             val percentages = mutableListOf<TextView>()
             val bars = mutableListOf<ProbabilityBarView>()
@@ -680,6 +688,8 @@ class MainActivity : Activity() {
                 val column = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
+                    clipChildren = false
+                    clipToPadding = false
                     setPadding(0, 0, 0, 0)
                 }
 
