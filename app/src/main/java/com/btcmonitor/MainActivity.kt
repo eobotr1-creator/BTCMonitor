@@ -3518,6 +3518,22 @@ class MainActivity : Activity() {
                 return value.takeIf { it.isFinite() && it > 0.0 }
             }
             frozenPriceLevelsAt = obj.optLong("frozenAt", 0L).takeIf { it > 0L } ?: System.currentTimeMillis()
+            val savedEvidence = obj.optJSONObject("evidence")
+            val restoredEvidence = mutableMapOf<String, LevelEvidence>()
+            listOf("S1", "S2", "S3", "R1", "R2", "R3").forEach { name ->
+                val item = savedEvidence?.optJSONObject(name) ?: return@forEach
+                val sourceArray = item.optJSONArray("sources") ?: JSONArray()
+                val sources = (0 until sourceArray.length()).mapNotNull { index ->
+                    sourceArray.optString(index).takeIf { it.isNotBlank() }
+                }
+                restoredEvidence[name] = LevelEvidence(
+                    sources = sources,
+                    details = item.optString("details", ""),
+                    strength = item.optString("strength", "—"),
+                    touches = item.optInt("touches", 0),
+                    updatedAt = item.optString("updatedAt", "")
+                )
+            }
             val restored = PriceLevels(
                 s1 = number("s1"), s2 = number("s2"), s3 = number("s3"),
                 r1 = number("r1"), r2 = number("r2"), r3 = number("r3"),
@@ -3527,8 +3543,9 @@ class MainActivity : Activity() {
                 r1Low = number("r1Low"), r1High = number("r1High"),
                 r2Low = number("r2Low"), r2High = number("r2High"),
                 r3Low = number("r3Low"), r3High = number("r3High"),
+                evidence = restoredEvidence,
                 updatedAt = obj.optString("updatedAt", ""),
-                sourceDiagnostics = "Восстановлены сохранённые уровни; фиксация действует до следующего часового пересчёта."
+                sourceDiagnostics = "Восстановлены сохранённые уровни и данные подтверждений; фиксация действует до следующего часового пересчёта."
             )
             // Однократно мигрируем старое сохранение без отметки времени.
             saveFrozenPriceLevels(restored)
@@ -3555,6 +3572,17 @@ class MainActivity : Activity() {
             putNumber("r3Low", levels.r3Low); putNumber("r3High", levels.r3High)
             obj.put("updatedAt", levels.updatedAt)
             obj.put("frozenAt", frozenPriceLevelsAt.takeIf { it > 0L } ?: System.currentTimeMillis())
+            val evidenceJson = JSONObject()
+            levels.evidence.forEach { (name, item) ->
+                val itemJson = JSONObject()
+                itemJson.put("sources", JSONArray(item.sources))
+                itemJson.put("details", item.details)
+                itemJson.put("strength", item.strength)
+                itemJson.put("touches", item.touches)
+                itemJson.put("updatedAt", item.updatedAt)
+                evidenceJson.put(name, itemJson)
+            }
+            obj.put("evidence", evidenceJson)
             preferences.edit().putString("frozen_btc_levels_v2", obj.toString()).apply()
         } catch (_: Exception) {
         }
@@ -3596,14 +3624,20 @@ class MainActivity : Activity() {
             }
             val item = levels.evidence[name]
             builder.append(name).append(": ").append(formatPrice(value)).append("\n")
-            if (value == null || item == null) {
-                builder.append("Нет подтверждённого уровня\n\n")
+            if (value == null) {
+                builder.append("Нет рассчитанной цены уровня\\n\\n")
+            } else if (item == null || (item.sources.isEmpty() && item.details.isBlank())) {
+                builder.append("Данные подтверждения отсутствуют в старом сохранении. Ожидается повторная проверка CoinLore, FullSwing и рыночной структуры.\\n\\n")
             } else {
-                builder.append("Подтверждений: ").append(item.sources.size).append("\n")
-                builder.append("Источники: ").append(item.sources.joinToString(", ")).append("\n")
-                builder.append("Сила уровня: ").append(item.strength)
-                    .append("; касаний: ").append(item.touches).append("\n")
-                builder.append(item.details).append("\n\n")
+                builder.append("Подтверждений: ").append(item.sources.size).append("\\n")
+                if (item.sources.isNotEmpty()) {
+                    builder.append("Источники: ").append(item.sources.joinToString(", ")).append("\\n")
+                    builder.append("Сила уровня: ").append(item.strength)
+                        .append("; касаний: ").append(item.touches).append("\\n")
+                    builder.append(item.details).append("\\n\\n")
+                } else {
+                    builder.append(item.details).append("\\n\\n")
+                }
             }
         }
         builder.append(
