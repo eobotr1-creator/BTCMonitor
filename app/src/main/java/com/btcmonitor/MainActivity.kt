@@ -3625,18 +3625,18 @@ class MainActivity : Activity() {
             val item = levels.evidence[name]
             builder.append(name).append(": ").append(formatPrice(value)).append("\n")
             if (value == null) {
-                builder.append("Нет рассчитанной цены уровня\\n\\n")
+                builder.append("Нет рассчитанной цены уровня\n\n")
             } else if (item == null || (item.sources.isEmpty() && item.details.isBlank())) {
-                builder.append("Данные подтверждения отсутствуют в старом сохранении. Ожидается повторная проверка CoinLore, FullSwing и рыночной структуры.\\n\\n")
+                builder.append("Данные подтверждения отсутствуют в старом сохранении. Ожидается повторная проверка CoinLore, FullSwing и рыночной структуры.\n\n")
             } else {
-                builder.append("Подтверждений: ").append(item.sources.size).append("\\n")
+                builder.append("Подтверждений: ").append(item.sources.size).append("\n")
                 if (item.sources.isNotEmpty()) {
-                    builder.append("Источники: ").append(item.sources.joinToString(", ")).append("\\n")
+                    builder.append("Источники: ").append(item.sources.joinToString(", ")).append("\n")
                     builder.append("Сила уровня: ").append(item.strength)
-                        .append("; касаний: ").append(item.touches).append("\\n")
-                    builder.append(item.details).append("\\n\\n")
+                        .append("; касаний: ").append(item.touches).append("\n")
+                    builder.append(item.details).append("\n\n")
                 } else {
-                    builder.append(item.details).append("\\n\\n")
+                    builder.append(item.details).append("\n\n")
                 }
             }
         }
