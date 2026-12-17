@@ -10,31 +10,63 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
- * Keeps BTC Monitor's application process responsive while its Activity is
- * in the background or the screen is locked. The existing MainActivity
- * refresh cycle remains the single source of truth for market calculations.
+ * Independent forecast-learning engine.
+ *
+ * It does not depend on MainActivity, its WebViews, chart, or UI handlers.
+ * It reads the last fresh level/probability snapshots written by the Activity,
+ * continues creating forecast samples, evaluates expired samples against
+ * closed Binance candles, and persists per-level/per-horizon calibration.
  */
+internal object ForecastJournalLock
+
 class MarketAnalysisService : Service() {
 
-    private val handler = Handler(Looper.getMainLooper())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor()
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .build()
+
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var working = false
+
+    private val cycle = object : Runnable {
+        override fun run() {
+            if (working) return
+            working = true
+            worker.execute {
+                try {
+                    runLearningCycle()
+                } catch (_: Exception) {
+                    // The next scheduled cycle retries network and journal work.
+                } finally {
+                    working = false
+                    mainHandler.postDelayed(this, CYCLE_INTERVAL_MS)
+                }
+            }
+        }
+    }
 
     private val renewWakeLock = object : Runnable {
         override fun run() {
             try {
-                val lock = wakeLock
-                if (lock != null && !lock.isHeld) {
-                    lock.acquire(WAKE_LOCK_TIMEOUT_MS)
-                } else if (lock != null) {
-                    // Re-acquire with a timeout to avoid an unbounded lock.
-                    lock.release()
+                wakeLock?.let { lock ->
+                    if (lock.isHeld) lock.release()
                     lock.acquire(WAKE_LOCK_TIMEOUT_MS)
                 }
             } catch (_: Exception) {
             }
-            handler.postDelayed(this, WAKE_LOCK_RENEW_MS)
+            mainHandler.postDelayed(this, WAKE_LOCK_RENEW_MS)
         }
     }
 
@@ -42,34 +74,299 @@ class MarketAnalysisService : Service() {
         super.onCreate()
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
-
         try {
-            val powerManager = getSystemService(POWER_SERVICE) as PowerManager
-            wakeLock = powerManager.newWakeLock(
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,
-                "BTCMonitor:MarketAnalysis"
+                "BTCMonitor:ForecastLearning"
             ).apply {
                 setReferenceCounted(false)
                 acquire(WAKE_LOCK_TIMEOUT_MS)
             }
         } catch (_: Exception) {
         }
-
-        handler.postDelayed(renewWakeLock, WAKE_LOCK_RENEW_MS)
+        mainHandler.postDelayed(renewWakeLock, WAKE_LOCK_RENEW_MS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!working) mainHandler.removeCallbacks(cycle)
+        mainHandler.post(cycle)
         return START_STICKY
+    }
+
+    private fun runLearningCycle() {
+        val prefs = getSharedPreferences("btc_settings", MODE_PRIVATE)
+        val symbol = prefs.getString("selected_symbol", "BTCUSDT") ?: "BTCUSDT"
+        if (!symbol.matches(Regex("[A-Z0-9]{5,15}"))) return
+
+        val ticker = fetchJson(
+            "https://api.binance.com/api/v3/ticker/price?symbol=$symbol"
+        ) ?: return
+        val currentPrice = ticker.optString("price").toDoubleOrNull() ?: return
+        if (currentPrice <= 0.0) return
+
+        val now = System.currentTimeMillis()
+        collectBackgroundForecasts(prefs, symbol, currentPrice, now)
+
+        val histories = mutableMapOf<String, List<LearningCandle>>()
+        for (frame in TIMEFRAMES) {
+            val rows = fetchArray(
+                "https://api.binance.com/api/v3/klines?symbol=$symbol&interval=$frame&limit=1000"
+            ) ?: continue
+            val parsed = parseCandles(rows)
+            if (parsed.isNotEmpty()) histories[frame] = parsed
+        }
+        evaluateExpiredForecasts(prefs, symbol, histories, now)
+        updateCalibration(prefs, symbol, now)
+        prefs.edit()
+            .putLong("forecast_background_last_cycle", now)
+            .putString("forecast_background_status", "active")
+            .apply()
+    }
+
+    private fun collectBackgroundForecasts(
+        prefs: android.content.SharedPreferences,
+        symbol: String,
+        currentPrice: Double,
+        now: Long
+    ) {
+        synchronized(ForecastJournalLock) {
+            val snapshots = try {
+                JSONObject(prefs.getString(SNAPSHOT_KEY, "{}") ?: "{}")
+            } catch (_: Exception) { JSONObject() }
+            val journal = readJournal(prefs)
+            var journalChanged = false
+            var snapshotsChanged = false
+
+            val keys = snapshots.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val snapshot = snapshots.optJSONObject(key) ?: continue
+                if (snapshot.optString("symbol") != symbol) continue
+
+                val updatedAt = snapshot.optLong("updatedAt", 0L)
+                // Do not manufacture forecasts from stale levels/probabilities.
+                if (updatedAt <= 0L || now - updatedAt > SNAPSHOT_MAX_AGE_MS) continue
+
+                val name = snapshot.optString("name")
+                val horizonIndex = snapshot.optInt("horizonIndex", -1)
+                if (name !in LEVEL_NAMES || horizonIndex !in 0..4) continue
+                val horizon = HORIZONS[horizonIndex]
+                val throttle = (horizon / 3L).coerceAtLeast(MIN_RECORD_INTERVAL_MS)
+                val lastRecordedAt = snapshot.optLong("lastRecordedAt", 0L)
+                if (now - lastRecordedAt < throttle) continue
+
+                val level = snapshot.optDouble("level", 0.0)
+                val low = snapshot.optDouble("zoneLow", level)
+                val high = snapshot.optDouble("zoneHigh", level)
+                val probability = snapshot.optDouble("probability", Double.NaN)
+                if (level <= 0.0 || low <= 0.0 || high < low ||
+                    !probability.isFinite() || probability !in 0.0..100.0) continue
+
+                journal.put(JSONObject().apply {
+                    put("symbol", symbol)
+                    put("name", name)
+                    put("horizonIndex", horizonIndex)
+                    put("support", name.startsWith("S"))
+                    put("level", level)
+                    put("zoneLow", low)
+                    put("zoneHigh", high)
+                    put("sourcePrice", currentPrice)
+                    put("probability", probability)
+                    put("createdAt", now)
+                    put("expiryAt", now + horizon)
+                    put("evaluated", false)
+                    put("recordedBy", "background_service")
+                })
+                snapshot.put("lastRecordedAt", now)
+                snapshotsChanged = true
+                journalChanged = true
+            }
+
+            if (journalChanged) saveJournal(prefs, journal)
+            if (snapshotsChanged) {
+                prefs.edit().putString(SNAPSHOT_KEY, snapshots.toString()).apply()
+            }
+        }
+    }
+
+    private fun evaluateExpiredForecasts(
+        prefs: android.content.SharedPreferences,
+        symbol: String,
+        histories: Map<String, List<LearningCandle>>,
+        now: Long
+    ) {
+        synchronized(ForecastJournalLock) {
+            val journal = readJournal(prefs)
+            var changed = false
+
+            for (i in 0 until journal.length()) {
+                val item = journal.optJSONObject(i) ?: continue
+                if (item.optBoolean("evaluated", false) ||
+                    item.optString("symbol") != symbol) continue
+
+                val index = item.optInt("horizonIndex", -1)
+                if (index !in 0..4) continue
+                val timeframe = FORECAST_TIMEFRAMES[index]
+                val intervalMillis = FORECAST_INTERVALS[index]
+                val createdAt = item.optLong("createdAt", 0L)
+                val expiryAt = item.optLong("expiryAt", Long.MAX_VALUE)
+                if (createdAt <= 0L || now < expiryAt) continue
+
+                val low = item.optDouble("zoneLow", item.optDouble("level", 0.0))
+                val high = item.optDouble("zoneHigh", item.optDouble("level", 0.0))
+                if (low <= 0.0 || high < low) continue
+
+                val history = histories[timeframe]?.sortedBy { it.time } ?: continue
+                val deadlineBar = history.firstOrNull {
+                    it.time >= createdAt &&
+                        it.time + intervalMillis >= expiryAt &&
+                        it.time + intervalMillis <= now
+                } ?: continue
+
+                val evaluationCutoff = deadlineBar.time + intervalMillis
+                val window = history.filter {
+                    it.time >= createdAt &&
+                        it.time + intervalMillis <= evaluationCutoff &&
+                        it.time + intervalMillis <= now
+                }
+                if (window.isEmpty()) continue
+
+                val support = item.optBoolean("support", false)
+                var outcome: Boolean? = null
+                for (bar in window) {
+                    val broke = if (support) bar.low <= low * 0.9985
+                        else bar.high >= high * 1.0015
+                    val bounced = if (support) bar.high >= high * 1.003
+                        else bar.low <= low * 0.997
+                    // OHLC cannot reveal which threshold came first in one candle.
+                    if (broke && bounced) {
+                        outcome = null
+                        break
+                    }
+                    if (broke || bounced) {
+                        outcome = broke
+                        break
+                    }
+                }
+
+                item.put("evaluated", true)
+                item.put("evaluatedAt", now)
+                item.put("outcomeBreak", outcome ?: JSONObject.NULL)
+                item.put("outcomePrice", window.last().close)
+                item.put("evaluationMethod", "closed_ohlc_first_event")
+                item.put("evaluatedBy", "background_service")
+                changed = true
+            }
+            if (changed) saveJournal(prefs, journal)
+        }
+    }
+
+    private fun updateCalibration(
+        prefs: android.content.SharedPreferences,
+        symbol: String,
+        now: Long
+    ) {
+        synchronized(ForecastJournalLock) {
+            val journal = readJournal(prefs)
+            val calibration = JSONObject()
+            for (horizonIndex in 0..4) {
+                for (name in LEVEL_NAMES) {
+                    var count = 0
+                    var residualSum = 0.0
+                    for (i in 0 until journal.length()) {
+                        val item = journal.optJSONObject(i) ?: continue
+                        if (!item.optBoolean("evaluated", false) ||
+                            item.optString("symbol") != symbol ||
+                            item.optInt("horizonIndex", -1) != horizonIndex ||
+                            item.optString("name") != name ||
+                            item.isNull("outcomeBreak")) continue
+                        val predicted = item.optDouble("probability", Double.NaN)
+                        if (!predicted.isFinite()) continue
+                        residualSum +=
+                            (if (item.optBoolean("outcomeBreak")) 100.0 else 0.0) - predicted
+                        count++
+                    }
+                    val correction = if (count < MIN_CALIBRATION_SAMPLES) 0.0 else {
+                        val confidence = count.toDouble() / (count + 20.0)
+                        ((residualSum / count) * confidence).coerceIn(-12.0, 12.0)
+                    }
+                    calibration.put("$symbol:$name:$horizonIndex", JSONObject().apply {
+                        put("count", count)
+                        put("correction", correction)
+                        put("active", count >= MIN_CALIBRATION_SAMPLES)
+                        put("updatedAt", now)
+                    })
+                }
+            }
+            prefs.edit().putString(CALIBRATION_KEY, calibration.toString()).apply()
+        }
+    }
+
+    private fun readJournal(prefs: android.content.SharedPreferences): JSONArray =
+        try {
+            JSONArray(prefs.getString(JOURNAL_KEY, "[]") ?: "[]")
+        } catch (_: Exception) { JSONArray() }
+
+    private fun saveJournal(
+        prefs: android.content.SharedPreferences,
+        journal: JSONArray
+    ) {
+        val trimmed = JSONArray()
+        val start = (journal.length() - MAX_JOURNAL_ITEMS).coerceAtLeast(0)
+        for (i in start until journal.length()) {
+            journal.optJSONObject(i)?.let { trimmed.put(it) }
+        }
+        prefs.edit().putString(JOURNAL_KEY, trimmed.toString()).apply()
+    }
+
+    private fun fetchJson(url: String): JSONObject? {
+        val request = Request.Builder().url(url).get().build()
+        return try {
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) null
+                else JSONObject(response.body?.string() ?: return null)
+            }
+        } catch (_: Exception) { null }
+    }
+
+    private fun fetchArray(url: String): JSONArray? {
+        val request = Request.Builder().url(url).get().build()
+        return try {
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) null
+                else JSONArray(response.body?.string() ?: return null)
+            }
+        } catch (_: Exception) { null }
+    }
+
+    private fun parseCandles(rows: JSONArray): List<LearningCandle> {
+        val result = ArrayList<LearningCandle>(rows.length())
+        for (i in 0 until rows.length()) {
+            try {
+                val row = rows.getJSONArray(i)
+                result.add(
+                    LearningCandle(
+                        time = row.getLong(0),
+                        high = row.getString(2).toDouble(),
+                        low = row.getString(3).toDouble(),
+                        close = row.getString(4).toDouble()
+                    )
+                )
+            } catch (_: Exception) {
+            }
+        }
+        return result
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Фоновый мониторинг BTC",
+                "Фоновое обучение BTC",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Поддержание обновления рыночных данных при заблокированном экране"
+                description = "Сбор прогнозов, проверка результатов и калибровка вероятностей"
                 setShowBadge(false)
             }
             (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
@@ -86,30 +383,57 @@ class MarketAnalysisService : Service() {
         }
         return builder
             .setSmallIcon(android.R.drawable.ic_menu_info_details)
-            .setContentTitle("BTC Monitor")
-            .setContentText("Фоновый мониторинг и обновление данных активно")
+            .setContentTitle("BTC Monitor — фоновое обучение")
+            .setContentText("Сбор прогнозов, проверка и калибровка активны")
             .setOngoing(true)
             .build()
     }
 
     override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
+        mainHandler.removeCallbacksAndMessages(null)
         try {
-            wakeLock?.let {
-                if (it.isHeld) it.release()
-            }
+            wakeLock?.let { if (it.isHeld) it.release() }
         } catch (_: Exception) {
         }
         wakeLock = null
+        worker.shutdownNow()
+        http.dispatcher.cancelAll()
+        http.connectionPool.evictAll()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private data class LearningCandle(
+        val time: Long,
+        val high: Double,
+        val low: Double,
+        val close: Double
+    )
+
     companion object {
         private const val CHANNEL_ID = "btc_market_background_v1"
         private const val NOTIFICATION_ID = 7340
+        private const val JOURNAL_KEY = "forecast_learning_v2"
+        private const val SNAPSHOT_KEY = "forecast_latest_snapshot_v1"
+        private const val CALIBRATION_KEY = "forecast_calibration_v1"
+        private const val MAX_JOURNAL_ITEMS = 600
+        private const val MIN_CALIBRATION_SAMPLES = 8
+        private const val CYCLE_INTERVAL_MS = 60_000L
+        private const val SNAPSHOT_MAX_AGE_MS = 2L * 60L * 60L * 1000L
+        private const val MIN_RECORD_INTERVAL_MS = 5L * 60L * 1000L
         private const val WAKE_LOCK_TIMEOUT_MS = 10L * 60L * 1000L
         private const val WAKE_LOCK_RENEW_MS = 9L * 60L * 1000L
+
+        private val LEVEL_NAMES = listOf("S1", "S2", "S3", "R1", "R2", "R3")
+        private val HORIZONS = listOf(
+            15L * 60_000L, 60L * 60_000L, 4L * 60L * 60_000L,
+            24L * 60L * 60_000L, 48L * 60L * 60_000L
+        )
+        private val FORECAST_TIMEFRAMES = listOf("1m", "5m", "15m", "1h", "1h")
+        private val FORECAST_INTERVALS = listOf(
+            60_000L, 5L * 60_000L, 15L * 60_000L, 60L * 60_000L, 60L * 60_000L
+        )
+        private val TIMEFRAMES = listOf("1m", "5m", "15m", "1h")
     }
 }
