@@ -4685,8 +4685,9 @@ private class CandleChartView(
 }
 
 /**
- * Фоновая служба ценового оповещения.
- * Сохраняет отслеживание цены при закрытом приложении.
+ * Постоянная foreground-служба фонового мониторинга.
+ * Поддерживает процесс приложения активным, чтобы Activity продолжала
+ * обновлять прогнозы каждые 15 секунд; ценовое оповещение остаётся отдельной опцией.
  */
 class PriceAlertService : android.app.Service() {
 
@@ -4718,7 +4719,7 @@ class PriceAlertService : android.app.Service() {
 
         startForeground(
             NOTIFICATION_ID,
-            buildNotification("Ожидание данных Binance")
+            buildNotification("Прогнозы обновляются каждые 15 секунд")
         )
     }
 
