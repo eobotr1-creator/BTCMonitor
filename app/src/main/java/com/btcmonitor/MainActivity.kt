@@ -369,7 +369,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setBackgroundColor(black)
-            setPadding(dp(9), dp(5), dp(9), dp(5))
+            setPadding(dp(2), dp(5), dp(2), dp(5))
         }
 
         val header = LinearLayout(this).apply {
@@ -660,14 +660,14 @@ class MainActivity : Activity() {
                 textSize = 16.6f
                 setTextColor(labelColor)
                 typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
                 setSingleLine(false)
                 includeFontPadding = false
-                setPadding(dp(1), 0, dp(2), 0)
+                setPadding(0, 0, 0, 0)
             }
-            // Компактная колонка цен освобождает максимум места для полос прогноза.
-            // Две цены выводятся вертикально, поэтому ширина 72dp остаётся достаточной.
-            row.addView(label, LinearLayout.LayoutParams(dp(72), dp(40)))
+            // Названия уровней прижаты к левому краю; цена остаётся в отдельной
+            // колонке и не перекрывается. Освобождённая ширина отдана прогнозным полосам.
+            row.addView(label, LinearLayout.LayoutParams(dp(68), dp(40)))
 
             val columns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
