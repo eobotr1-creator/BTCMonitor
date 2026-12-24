@@ -3692,11 +3692,29 @@ class MainActivity : Activity() {
         JSONArray(preferences.getString(forecastLearningKey, "[]") ?: "[]")
     } catch (_: Exception) { JSONArray() }
 
-    private fun saveForecastJournal(journal: JSONArray) {
+    // Keep every unfinished forecast until its full horizon can be evaluated.
+    // Retain the newest 5,000 completed records for stable long-term calibration.
+    private fun trimLearningJournal(journal: JSONArray): JSONArray {
+        val completedIndices = (0 until journal.length()).filter { index ->
+            journal.optJSONObject(index)?.optBoolean("evaluated", false) == true
+        }
+        val firstCompletedToKeep = completedIndices
+            .dropLast(5_000)
+            .lastOrNull()?.plus(1) ?: 0
         val trimmed = JSONArray()
-        val start = (journal.length() - 600).coerceAtLeast(0)
-        for (i in start until journal.length()) journal.optJSONObject(i)?.let { trimmed.put(it) }
-        preferences.edit().putString(forecastLearningKey, trimmed.toString()).apply()
+        for (i in 0 until journal.length()) {
+            val item = journal.optJSONObject(i) ?: continue
+            if (!item.optBoolean("evaluated", false) || i >= firstCompletedToKeep) {
+                trimmed.put(item)
+            }
+        }
+        return trimmed
+    }
+
+    private fun saveForecastJournal(journal: JSONArray) {
+        preferences.edit()
+            .putString(forecastLearningKey, trimLearningJournal(journal).toString())
+            .apply()
     }
 
     private fun evaluatePendingForecasts() {
@@ -3931,10 +3949,9 @@ class MainActivity : Activity() {
                 put("createdAt", now); put("expiryAt", now + horizon)
                 put("evaluated", false)
             })
-            val trimmed = JSONArray()
-            val start = (journal.length() - 600).coerceAtLeast(0)
-            for (i in start until journal.length()) journal.optJSONObject(i)?.let { trimmed.put(it) }
-            preferences.edit().putString(reachLearningKey, trimmed.toString()).apply()
+            preferences.edit()
+                .putString(reachLearningKey, trimLearningJournal(journal).toString())
+                .apply()
         }
     }
 
