@@ -3983,6 +3983,7 @@ class MainActivity : Activity() {
                 item.optString("symbol") != selectedSymbol ||
                 item.optInt("horizonIndex", -1) != horizonIndex ||
                 item.optString("name") != levelName ||
+                item.optString("evaluationMethod") != "zone_touch_only_breakout_recorded_separately" ||
                 item.isNull("outcomeReached")) continue
             val predicted = item.optDouble("probability", Double.NaN)
             if (!predicted.isFinite()) continue
@@ -4080,6 +4081,46 @@ class MainActivity : Activity() {
                     "(без касания $noThreshold, неоднозначных $ambiguous, старых $legacyNeutral), $learningStatus"
             }
         }
+        // Separate validation for the second number (zone reach probability).
+        val reachJournal = try {
+            JSONArray(preferences.getString(reachLearningKey, "[]") ?: "[]")
+        } catch (_: Exception) { JSONArray() }
+        lines += "Второе число — достижение зоны (отдельный журнал):"
+        forecastHorizons.forEachIndexed { index, horizonLabel ->
+            var reachCount = 0
+            var reachCorrect = 0
+            var reachNeutral = 0
+            levelNames.forEach { levelName ->
+                for (i in 0 until reachJournal.length()) {
+                    val item = reachJournal.optJSONObject(i) ?: continue
+                    if (item.optString("symbol") != selectedSymbol ||
+                        item.optInt("horizonIndex", -1) != index ||
+                        item.optString("name") != levelName ||
+                        !item.optBoolean("evaluated", false) ||
+                        item.optString("evaluationMethod") != "zone_touch_only_breakout_recorded_separately") continue
+                    if (item.isNull("outcomeReached")) {
+                        reachNeutral++
+                        continue
+                    }
+                    reachCount++
+                    val predictedReached = item.optDouble("probability", 50.0) >= 50.0
+                    if (predictedReached == item.optBoolean("outcomeReached")) reachCorrect++
+                }
+            }
+            val accuracy = if (reachCount > 0) "${reachCorrect * 100 / reachCount}%"
+                else "—"
+            lines += "$horizonLabel: проверено $reachCount, точность $accuracy, нейтральных $reachNeutral, " +
+                (if (reachCount >= 8) "коррекция активна" else "до коррекции ${8 - reachCount}")
+        }
+        val reachPendingByHorizon = forecastHorizons.indices.map { horizonIndex ->
+            val count = (0 until reachJournal.length()).count { i ->
+                val item = reachJournal.optJSONObject(i)
+                item != null && item.optString("symbol") == selectedSymbol &&
+                    item.optInt("horizonIndex", -1) == horizonIndex &&
+                    !item.optBoolean("evaluated", false)
+            }
+            "${forecastHorizons[horizonIndex]}: $count"
+        }
         val pending = (0 until journal.length()).count { i ->
             val item = journal.optJSONObject(i)
             item != null && item.optString("symbol") == selectedSymbol &&
@@ -4107,6 +4148,8 @@ class MainActivity : Activity() {
             "Самопроверка прогнозов (журнал хранится на телефоне):\n" +
             lines.joinToString("\n") + "\nОжидают проверки: " + pending + ".\n" +
             "Ожидают по горизонтам: " + pendingByHorizon.joinToString(", ") + ".\n" +
+            "Второе число — достижение зоны; ожидают по горизонтам: " +
+            reachPendingByHorizon.joinToString(", ") + ".\n" +
             "Коррекция независимая для каждого из 6 уровней на каждом из 5 горизонтов; " +
             "включается после 8 завершённых не нейтральных событий."
     }
@@ -4184,9 +4227,9 @@ class MainActivity : Activity() {
 
         val low = zoneLow?.takeIf { it > 0.0 } ?: level
         val high = zoneHigh?.takeIf { it >= low } ?: level
-        // A successful reach forecast requires both: price trades into the zone,
-        // then two consecutive CLOSED candles confirm a break beyond its far edge.
-        var reachedAndBroken = 0
+        // The second number predicts only whether price reaches the zone.
+        // A later confirmed break belongs to the separate first-number model.
+        var reached = 0
         var samples = 0
         val breakBoundary = if (isSupport) low * 0.9985 else high * 1.0015
         val stride = max(1, barsAhead / 5)
@@ -4207,12 +4250,12 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            if (didReach && didConfirmBreak) reachedAndBroken++
+            if (didReach) reached++
             samples++
             i += stride
         }
         if (samples < 5) return null
-        val historicalRate = reachedAndBroken.toDouble() / samples.toDouble() * 100.0
+        val historicalRate = reached.toDouble() / samples.toDouble() * 100.0
 
         val volatilityBars = history.takeLast(min(30, history.size))
         val volatility = volatilityBars.zipWithNext().mapNotNull { (a, b) ->
