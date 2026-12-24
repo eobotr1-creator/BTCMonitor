@@ -3719,82 +3719,82 @@ class MainActivity : Activity() {
 
     private fun evaluatePendingForecasts() {
         synchronized(ForecastJournalLock) {
-        val journal = readForecastJournal()
-        if (journal.length() == 0) return
-        val now = System.currentTimeMillis()
-        var changed = false
-        for (i in 0 until journal.length()) {
-            val item = journal.optJSONObject(i) ?: continue
-            if (item.optBoolean("evaluated", false) || item.optString("symbol") != selectedSymbol) continue
+            val journal = readForecastJournal()
+            if (journal.length() == 0) return
+            val now = System.currentTimeMillis()
+            var changed = false
+            for (i in 0 until journal.length()) {
+                val item = journal.optJSONObject(i) ?: continue
+                if (item.optBoolean("evaluated", false) || item.optString("symbol") != selectedSymbol) continue
+                val horizonIndex = item.optInt("horizonIndex", -1)
+                val timeframe = forecastTimeframes.getOrNull(horizonIndex) ?: continue
+                val intervalMillis = forecastTimeframeMillis.getOrNull(horizonIndex) ?: continue
+                val createdAt = item.optLong("createdAt", 0L)
+                val expiryAt = item.optLong("expiryAt", Long.MAX_VALUE)
+                if (createdAt <= 0L || now < expiryAt) continue
+                val low = item.optDouble("zoneLow", item.optDouble("level", 0.0))
+                val high = item.optDouble("zoneHigh", item.optDouble("level", 0.0))
+                if (low <= 0.0 || high < low) continue
+                val history = timeframeCandles[timeframe]?.toList()?.sortedBy { it.time } ?: continue
+                val deadlineBar = history.firstOrNull {
+                    it.time >= createdAt && it.time + intervalMillis >= expiryAt &&
+                        it.time + intervalMillis <= now
+                } ?: continue
+                val cutoff = deadlineBar.time + intervalMillis
+                val window = history.filter {
+                    it.time >= createdAt && it.time + intervalMillis <= cutoff &&
+                        it.time + intervalMillis <= now
+                }
+                if (window.isEmpty()) continue
 
-            val horizonIndex = item.optInt("horizonIndex", -1)
-            val timeframe = forecastTimeframes.getOrNull(horizonIndex) ?: continue
-            val intervalMillis = forecastTimeframeMillis.getOrNull(horizonIndex) ?: continue
-            val createdAt = item.optLong("createdAt", 0L)
-            val expiryAt = item.optLong("expiryAt", Long.MAX_VALUE)
-            if (createdAt <= 0L || now < expiryAt) continue
+                val support = item.optBoolean("support", false)
+                val breakBoundary = if (support) low * 0.9985 else high * 1.0015
+                val continuationBoundary = if (support) low * 0.9955 else high * 1.0045
+                val reentryBoundary = if (support) low * 1.0005 else high * 0.9995
+                var confirmationIndex = -1
+                for (j in 0 until window.lastIndex) {
+                    val firstCloseBeyond = if (support) window[j].close <= breakBoundary
+                        else window[j].close >= breakBoundary
+                    val secondCloseBeyond = if (support) window[j + 1].close <= breakBoundary
+                        else window[j + 1].close >= breakBoundary
+                    if (firstCloseBeyond && secondCloseBeyond) {
+                        confirmationIndex = j + 1
+                        break
+                    }
+                }
 
-            val low = item.optDouble("zoneLow", item.optDouble("level", 0.0))
-            val high = item.optDouble("zoneHigh", item.optDouble("level", 0.0))
-            if (low <= 0.0 || high < low) continue
+                var outcome: Boolean? = null
+                var outcomeReason = "no_confirmed_break"
+                if (confirmationIndex >= 0) {
+                    outcome = false
+                    outcomeReason = "confirmed_break_no_follow_through"
+                    for (j in confirmationIndex + 1 until window.size) {
+                        val continued = if (support) window[j].low <= continuationBoundary
+                            else window[j].high >= continuationBoundary
+                        val reentered = if (support) window[j].close >= reentryBoundary
+                            else window[j].close <= reentryBoundary
+                        if (continued) {
+                            outcome = true
+                            outcomeReason = "confirmed_break_continued"
+                            break
+                        }
+                        if (reentered) {
+                            outcome = false
+                            outcomeReason = "confirmed_break_failed_reentry"
+                            break
+                        }
+                    }
+                }
 
-            // Score the forecast from closed Binance candles covering its own
-            // prediction window, never from the later live price at app wake-up.
-            val history = timeframeCandles[timeframe]?.toList()
-                ?.sortedBy { it.time }
-                ?: continue
-            // Wait for the first fully closed candle whose close reaches or
-            // passes the deadline. This avoids scoring a forecast prematurely
-            // when its expiry falls between candle boundaries.
-            val deadlineBar = history.firstOrNull {
-                it.time >= createdAt &&
-                    it.time + intervalMillis >= expiryAt &&
-                    it.time + intervalMillis <= now
-            } ?: continue
-            val evaluationCutoff = deadlineBar.time + intervalMillis
-            val window = history.filter {
-                it.time >= createdAt &&
-                    it.time + intervalMillis <= evaluationCutoff &&
-                    it.time + intervalMillis <= now
+                item.put("evaluated", true)
+                item.put("evaluatedAt", now)
+                item.put("outcomeBreak", outcome ?: JSONObject.NULL)
+                item.put("outcomeReason", outcomeReason)
+                item.put("outcomePrice", window.last().close)
+                item.put("evaluationMethod", "two_closed_candles_then_continuation")
+                changed = true
             }
-            if (window.isEmpty()) continue
-
-            val support = item.optBoolean("support", false)
-            var outcome: Boolean? = null
-            var outcomeReason = "no_threshold_reached"
-            for (bar in window) {
-                val broke = if (support) {
-                    bar.low <= low * 0.9985
-                } else {
-                    bar.high >= high * 1.0015
-                }
-                val bounced = if (support) {
-                    bar.high >= high * 1.003
-                } else {
-                    bar.low <= low * 0.997
-                }
-                // OHLC cannot reveal which threshold came first in one candle.
-                if (broke && bounced) {
-                    outcome = null
-                    outcomeReason = "ambiguous_same_candle"
-                    break
-                }
-                if (broke || bounced) {
-                    outcome = broke
-                    outcomeReason = if (broke) "break_first_event" else "bounce_first_event"
-                    break
-                }
-            }
-
-            item.put("evaluated", true)
-            item.put("evaluatedAt", now)
-            item.put("outcomeBreak", outcome ?: JSONObject.NULL)
-            item.put("outcomeReason", outcomeReason)
-            item.put("outcomePrice", window.last().close)
-            item.put("evaluationMethod", "closed_ohlc_first_event")
-            changed = true
-        }
-        if (changed) saveForecastJournal(journal)
+            if (changed) saveForecastJournal(journal)
         }
     }
 
@@ -4141,137 +4141,148 @@ class MainActivity : Activity() {
         zoneLow: Double? = null,
         zoneHigh: Double? = null
     ): Double? {
-        val level = levelPrice ?: return null
-        val price = currentPrice
-        if (!level.isFinite() || level <= 0.0 || price <= 0.0) return null
-
-        // Не подменяем отсутствующую историю другим таймфреймом:
-        // иначе горизонты снова начнут считать одно и то же.
+        val level = levelPrice?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+        val price = currentPrice.takeIf { it > 0.0 } ?: return null
         val timeframe = forecastTimeframes.getOrNull(horizonIndex) ?: return null
         val intervalMillis = forecastTimeframeMillis.getOrNull(horizonIndex) ?: return null
         val now = System.currentTimeMillis()
-        // Binance klines include the currently forming candle. It must not
-        // enter historical outcomes, momentum, or volatility calculations.
+        // Только полностью закрытые свечи участвуют в исторической выборке.
         val history = timeframeCandles[timeframe]?.toList()
-            ?.filter { it.time + intervalMillis <= now }
-            ?: return null
+            ?.filter { it.time + intervalMillis <= now } ?: return null
         val barsAhead = forecastBarsAhead.getOrNull(horizonIndex) ?: return null
-        if (history.size <= barsAhead + 20) return null
-
-        val averageVolume = history.map { it.volume }.filter { it > 0.0 }.average()
-            .takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+        if (history.size <= barsAhead + 30) return null
 
         val effectiveLow = zoneLow?.takeIf { it > 0.0 } ?: level
         val effectiveHigh = zoneHigh?.takeIf { it >= effectiveLow } ?: level
         val zoneWidth = (effectiveHigh - effectiveLow) / level
         val touchTolerance = max(0.0015, zoneWidth * 0.15)
-        val breakDistance = 0.0015
-        val bounceDistance = 0.0030
-        var weightedBreaks = 0.0
+        val breakBoundary = if (isSupport) effectiveLow * 0.9985 else effectiveHigh * 1.0015
+        val continuationBoundary = if (isSupport) effectiveLow * 0.9955 else effectiveHigh * 1.0045
+        val reentryBoundary = if (isSupport) effectiveLow * 1.0005 else effectiveHigh * 0.9995
+
+        // Историческая частота считается УСЛОВНО: только среди касаний,
+        // после которых две закрытые свечи подряд подтвердили выход за уровень.
+        // Успех — дальнейшее движение на 0,30% от границы пробоя до возврата.
+        var weightedContinuations = 0.0
         var totalWeight = 0.0
         var samples = 0
-
-        for (i in 2 until history.size - barsAhead) {
+        val averageVolume = history.map { it.volume }.filter { it > 0.0 }.average()
+            .takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+        val stride = max(1, barsAhead / 6)
+        var i = 2
+        while (i + barsAhead + 1 < history.size) {
             val touch = history[i]
             val touched = touch.low <= effectiveHigh * (1.0 + touchTolerance) &&
                 touch.high >= effectiveLow * (1.0 - touchTolerance)
-            if (!touched || touch.close <= 0.0) continue
+            if (!touched) {
+                i += stride
+                continue
+            }
 
-            var outcome: Boolean? = null
-            val lastFutureIndex = minOf(history.lastIndex, i + barsAhead)
-            for (j in i + 1..lastFutureIndex) {
-                val futureBar = history[j]
-                val broke = if (isSupport) {
-                    futureBar.low <= effectiveLow * (1.0 - breakDistance)
-                } else {
-                    futureBar.high >= effectiveHigh * (1.0 + breakDistance)
-                }
-                val bounced = if (isSupport) {
-                    futureBar.high >= effectiveHigh * (1.0 + bounceDistance)
-                } else {
-                    futureBar.low <= effectiveLow * (1.0 - bounceDistance)
-                }
-
-                // Не угадываем порядок событий внутри одной свечи.
-                if (broke && bounced) {
-                    outcome = null
-                    break
-                }
-                if (broke) {
-                    outcome = true
-                    break
-                }
-                if (bounced) {
-                    outcome = false
+            var confirmationIndex = -1
+            val lastSearch = min(history.lastIndex - 1, i + barsAhead)
+            for (j in i + 1..lastSearch) {
+                val first = if (isSupport) history[j].close <= breakBoundary
+                    else history[j].close >= breakBoundary
+                val second = if (isSupport) history[j + 1].close <= breakBoundary
+                    else history[j + 1].close >= breakBoundary
+                if (first && second) {
+                    confirmationIndex = j + 1
                     break
                 }
             }
-            if (outcome == null) continue
-
-            val volumeWeight = if (touch.volume > 0.0 && averageVolume > 0.0) {
-                (touch.volume / averageVolume).coerceIn(0.5, 2.5)
-            } else {
-                1.0
+            if (confirmationIndex >= 0) {
+                var outcome = false
+                for (j in confirmationIndex + 1..min(history.lastIndex, i + barsAhead)) {
+                    val continued = if (isSupport) history[j].low <= continuationBoundary
+                        else history[j].high >= continuationBoundary
+                    val reentered = if (isSupport) history[j].close >= reentryBoundary
+                        else history[j].close <= reentryBoundary
+                    if (continued) {
+                        outcome = true
+                        break
+                    }
+                    if (reentered) break
+                }
+                val volumeWeight = if (touch.volume > 0.0 && averageVolume > 0.0)
+                    (touch.volume / averageVolume).coerceIn(0.5, 2.5) else 1.0
+                val recencyWeight = (0.5 + 0.5 * i.toDouble() / history.lastIndex).coerceIn(0.5, 1.0)
+                val weight = volumeWeight * recencyWeight
+                if (outcome) weightedContinuations += weight
+                totalWeight += weight
+                samples++
             }
-            val recencyWeight = (0.5 + 0.5 * i.toDouble() / history.lastIndex)
-                .coerceIn(0.5, 1.0)
-            val sampleWeight = volumeWeight * recencyWeight
-
-            if (outcome) weightedBreaks += sampleWeight
-            totalWeight += sampleWeight
-            samples++
+            i += stride
         }
 
-        // Если касаний мало или их ещё не было, не скрываем прогноз прочерком:
-        // используем нейтральную статистическую базу, силу уровня и текущие сигналы.
-        // По мере накопления касаний историческая статистика постепенно получает
-        // больший вес. При отсутствии касаний confidence = 0, а не ложная статистика.
-        val observedBreakRate = if (samples > 0 && totalWeight > 0.0) {
-            weightedBreaks / totalWeight * 100.0
-        } else {
-            50.0
-        }
-        val strengthPrior = 50.0 - ((levelStrength ?: 50) - 50) * 0.20
-        val confidence = samples.toDouble() / (samples + 8.0)
-        var probability = strengthPrior * (1.0 - confidence) +
-            observedBreakRate * confidence
+        val historicalRate = if (samples > 0 && totalWeight > 0.0)
+            weightedContinuations / totalWeight * 100.0 else 50.0
+        val sampleConfidence = samples.toDouble() / (samples + 12.0)
+        val strengthPrior = (50.0 - ((levelStrength ?: 50) - 50) * 0.08).coerceIn(44.0, 56.0)
+        var probability = strengthPrior * (1.0 - sampleConfidence) +
+            historicalRate * sampleConfidence
 
-        // Живой стакан имеет вес только на коротких горизонтах.
-        // Для 4h и 24h направление определяется историей их собственного ТФ.
+        // Дополнительные публичные фьючерсные данные Binance Futures.
+        // Учитываем только свежий снимок; устаревшие значения не влияют на прогноз.
+        val marketSignals = try {
+            JSONObject(preferences.getString("directional_market_signals_v1", "{}") ?: "{}")
+        } catch (_: Exception) { JSONObject() }
+        val signalAge = now - marketSignals.optLong("updatedAt", 0L)
+        if (signalAge in 0..180_000L) {
+            val oiChangePct = marketSignals.optDouble("oiChangePct", 0.0)
+            val fundingRate = marketSignals.optDouble("fundingRate", 0.0)
+            val takerRatio = marketSignals.optDouble("takerBuySellRatio", 1.0)
+            val direction = if (isSupport) -1.0 else 1.0 // S: вниз; R: вверх
+            val takerDirection = (((takerRatio - 1.0) / 0.25).coerceIn(-1.0, 1.0)) * direction
+            probability += takerDirection * 3.5
+
+            // Рост OI вместе с агрессивным потоком подтверждает направленное движение;
+            // падение OI ослабляет такой сигнал.
+            val oiConfirmation = when {
+                oiChangePct >= 0.05 -> takerDirection * 2.0
+                oiChangePct <= -0.05 -> -takerDirection * 1.0
+                else -> 0.0
+            }
+            probability += oiConfirmation
+
+            // Перекошенный funding трактуется контр-трендово:
+            // положительный funding повышает риск long-squeeze, отрицательный — short-squeeze.
+            val fundingDirection = if (isSupport) fundingRate else -fundingRate
+            probability += (fundingDirection / 0.0005).coerceIn(-1.0, 1.0) * 2.0
+        }
+
+        // Стакан — дополнительное подтверждение только для ближайших горизонтов.
         if (horizonIndex <= 1) {
             val bookPressure = calculateOrderBookBreakPressure(level, isSupport, price)
             if (bookPressure != null) {
                 val bookEstimate = 50.0 + (bookPressure - 0.5) * 40.0
-                val bookWeight = if (horizonIndex == 0) 0.25 else 0.10
-                probability = probability * (1.0 - bookWeight) + bookEstimate * bookWeight
+                val weight = if (horizonIndex == 0) 0.20 else 0.10
+                probability = probability * (1.0 - weight) + bookEstimate * weight
             }
         }
 
-        // Импульс считается в свечах соответствующего горизонта.
+        // Текущий импульс имеет небольшой вес и не заменяет статистику пробоев.
         val momentumBars = when (horizonIndex) {
-            0 -> 5   // 5 минут на минутном графике
-            1 -> 6   // 30 минут на 5m
-            2 -> 4   // 1 час на 15m
-            3 -> 3   // 3 часа на 1h
-            else -> 6 // 6 часов на 1h для горизонта 48h
+            0 -> 5
+            1 -> 6
+            2 -> 4
+            3 -> 3
+            else -> 6
         }
         if (history.size > momentumBars) {
             val reference = history[history.lastIndex - momentumBars].close
             val latest = history.last().close
             if (reference > 0.0 && latest > 0.0) {
-                val momentum = (latest - reference) / reference
-                val directionalMomentum = if (isSupport) -momentum else momentum
-                probability += (directionalMomentum / 0.01).coerceIn(-1.0, 1.0) * 4.0
+                val move = (latest - reference) / reference
+                val directionalMove = if (isSupport) -move else move
+                probability += (directionalMove / 0.01).coerceIn(-1.0, 1.0) * 1.5
             }
         }
 
-        // Дополнительная проверка направления по независимым площадкам.
-        // Учитываем только свежие закрытые свечи; отсутствие/устаревание данных
-        // не превращается в нейтральный выдуманный сигнал.
+        // Согласие независимых площадок — слабый дополнительный фактор.
         if (horizonIndex >= 2) {
-            val crossFrame = if (horizonIndex == 2) "1h" else "1h"
-            val venueSignals = crossExchangeCandles.entries.mapNotNull { (venue, frames) ->
-                val series = frames[crossFrame]?.filter { it.time + 60L * 60_000L <= now }
+            val venueSignals = crossExchangeCandles.entries.mapNotNull { (_, frames) ->
+                val series = frames["1h"]?.filter { it.time + 60L * 60_000L <= now }
                     ?: return@mapNotNull null
                 if (series.size < 5) return@mapNotNull null
                 val last = series.last()
@@ -4282,38 +4293,14 @@ class MainActivity : Activity() {
                 if (abs(move) < 0.0002) 0.0 else if (move > 0.0) 1.0 else -1.0
             }
             if (venueSignals.isNotEmpty()) {
-                val directional = if (isSupport) -1.0 else 1.0
-                val consensus = venueSignals.average() * directional
-                probability += consensus * min(3.0, venueSignals.size * 1.5)
+                val direction = if (isSupport) -1.0 else 1.0
+                probability += venueSignals.average() * direction *
+                    min(2.5, venueSignals.size * 1.25)
             }
         }
 
-        // Волатильность также берётся из собственного таймфрейма прогноза.
-        val volatilityBars = when (horizonIndex) {
-            0 -> 30
-            1 -> 24
-            2 -> 16
-            3 -> 12
-            else -> 24
-        }
-        val recent = history.takeLast(volatilityBars)
-        val recentVolatility = if (recent.size >= 2) {
-            recent.zipWithNext().mapNotNull { (a, b) ->
-                if (a.close > 0.0) abs(b.close - a.close) / a.close else null
-            }.average().takeIf { it.isFinite() && it > 0.0 } ?: 0.001
-        } else 0.001
-
-        val distance = when {
-            price in effectiveLow..effectiveHigh -> 0.0
-            price < effectiveLow -> (effectiveLow - price) / level
-            else -> (price - effectiveHigh) / level
-        }
-        val distanceScale = (
-            recentVolatility * kotlin.math.sqrt(barsAhead.toDouble()) * 2.5
-        ).coerceAtLeast(0.001)
-        val proximity = kotlin.math.exp(-distance / distanceScale).coerceIn(0.15, 1.0)
-        probability = 50.0 + (probability - 50.0) * proximity
-
+        // Намеренно отсутствует поправка по расстоянию текущей цены до уровня:
+        // она заставляла прогноз следовать за текущим курсом.
         return probability.coerceIn(1.0, 99.0)
     }
 
