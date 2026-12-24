@@ -322,14 +322,35 @@ class MarketAnalysisService : Service() {
                         it.time + interval <= now
                 }
                 if (window.isEmpty()) continue
-                // Reached means price traded into/through the published level zone.
-                // Not reached is a miss only for this reach forecast.
-                val reached = window.any { it.low <= high && it.high >= low }
+                // A success requires a zone touch followed by two consecutive
+                // closed candles confirming a break beyond the far edge of the zone.
+                val support = item.optBoolean("support", false)
+                val touchedIndex = window.indexOfFirst { it.low <= high && it.high >= low }
+                var confirmedBreak = false
+                if (touchedIndex >= 0) {
+                    val boundary = if (support) low * 0.9985 else high * 1.0015
+                    for (j in touchedIndex until window.lastIndex) {
+                        val first = if (support) window[j].close <= boundary
+                            else window[j].close >= boundary
+                        val second = if (support) window[j + 1].close <= boundary
+                            else window[j + 1].close >= boundary
+                        if (first && second) {
+                            confirmedBreak = true
+                            break
+                        }
+                    }
+                }
                 item.put("evaluated", true)
                 item.put("evaluatedAt", now)
-                item.put("outcomeReached", reached)
-                item.put("outcomeReason", if (reached) "zone_reached" else "zone_not_reached")
-                item.put("evaluationMethod", "closed_ohlc_zone_touch")
+                item.put("outcomeReached", touchedIndex >= 0 && confirmedBreak)
+                item.put("outcomeTouched", touchedIndex >= 0)
+                item.put("outcomeConfirmedBreak", confirmedBreak)
+                item.put("outcomeReason", when {
+                    touchedIndex < 0 -> "zone_not_reached"
+                    confirmedBreak -> "zone_reached_and_break_confirmed"
+                    else -> "zone_reached_no_confirmed_break"
+                })
+                item.put("evaluationMethod", "zone_touch_then_two_closed_candles_break")
                 changed = true
             }
             if (changed) saveReachJournal(prefs, journal)
@@ -603,7 +624,7 @@ class MarketAnalysisService : Service() {
         private const val NOTIFICATION_ID = 7340
         private const val JOURNAL_KEY = "forecast_learning_v3"
         private const val SNAPSHOT_KEY = "forecast_latest_snapshot_v1"
-        private const val REACH_JOURNAL_KEY = "forecast_reach_learning_v1"
+        private const val REACH_JOURNAL_KEY = "forecast_reach_learning_v2"
         private const val REACH_SNAPSHOT_KEY = "forecast_reach_latest_v1"
         private const val CALIBRATION_KEY = "forecast_calibration_v1"
         private const val MAX_JOURNAL_ITEMS = 5_000
