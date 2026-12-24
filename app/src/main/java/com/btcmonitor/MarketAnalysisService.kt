@@ -342,15 +342,17 @@ class MarketAnalysisService : Service() {
                 }
                 item.put("evaluated", true)
                 item.put("evaluatedAt", now)
-                item.put("outcomeReached", touchedIndex >= 0 && confirmedBreak)
+                // Reach probability is successful on a zone touch alone.
+                // Break confirmation remains a separate diagnostic, not a reach condition.
+                item.put("outcomeReached", touchedIndex >= 0)
                 item.put("outcomeTouched", touchedIndex >= 0)
                 item.put("outcomeConfirmedBreak", confirmedBreak)
                 item.put("outcomeReason", when {
                     touchedIndex < 0 -> "zone_not_reached"
                     confirmedBreak -> "zone_reached_and_break_confirmed"
-                    else -> "zone_reached_no_confirmed_break"
+                    else -> "zone_reached_without_confirmed_break"
                 })
-                item.put("evaluationMethod", "zone_touch_then_two_closed_candles_break")
+                item.put("evaluationMethod", "zone_touch_only_breakout_recorded_separately")
                 changed = true
             }
             if (changed) saveReachJournal(prefs, journal)
