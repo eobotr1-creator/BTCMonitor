@@ -106,6 +106,7 @@ class MarketAnalysisService : Service() {
         if (currentPrice <= 0.0) return
 
         val now = System.currentTimeMillis()
+        fetchDirectionalMarketSignals(prefs, symbol, now)
         collectBackgroundForecasts(prefs, symbol, currentPrice, now)
         collectBackgroundReachForecasts(prefs, symbol, currentPrice, now)
 
@@ -124,6 +125,51 @@ class MarketAnalysisService : Service() {
             .putLong("forecast_background_last_cycle", now)
             .putString("forecast_background_status", "active")
             .apply()
+    }
+
+    // Public Binance USD-M futures sentiment feeds. Kept in preferences so
+    // the foreground Activity and background learner use the same timestamped data.
+    private fun fetchDirectionalMarketSignals(
+        prefs: android.content.SharedPreferences,
+        symbol: String,
+        now: Long
+    ) {
+        val oiRows = fetchArray(
+            "https://fapi.binance.com/futures/data/openInterestHist?symbol=$symbol&period=5m&limit=12"
+        )
+        val takerRows = fetchArray(
+            "https://fapi.binance.com/futures/data/takerlongshortRatio?symbol=$symbol&period=5m&limit=12"
+        )
+        val premium = fetchJson(
+            "https://fapi.binance.com/fapi/v1/premiumIndex?symbol=$symbol"
+        )
+
+        val oiValues = (0 until (oiRows?.length() ?: 0)).mapNotNull { index ->
+            oiRows?.optJSONObject(index)?.optString("sumOpenInterest")?.toDoubleOrNull()
+                ?.takeIf { it.isFinite() && it > 0.0 }
+        }
+        val oiChangePct = if (oiValues.size >= 2 && oiValues.first() > 0.0) {
+            (oiValues.last() / oiValues.first() - 1.0) * 100.0
+        } else null
+
+        val takerValues = (0 until (takerRows?.length() ?: 0)).mapNotNull { index ->
+            takerRows?.optJSONObject(index)?.optString("buySellRatio")?.toDoubleOrNull()
+                ?.takeIf { it.isFinite() && it > 0.0 }
+        }
+        val takerRatio = takerValues.takeLast(6).takeIf { it.isNotEmpty() }?.average()
+        val fundingRate = premium?.optString("lastFundingRate")?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() }
+
+        // Do not replace valid recent data with an empty or failed API response.
+        if (oiChangePct == null && takerRatio == null && fundingRate == null) return
+        val snapshot = JSONObject().apply {
+            put("updatedAt", now)
+            oiChangePct?.let { put("oiChangePct", it) }
+            takerRatio?.let { put("takerBuySellRatio", it) }
+            fundingRate?.let { put("fundingRate", it) }
+            put("source", "binance_usdm_futures")
+        }
+        prefs.edit().putString("directional_market_signals_v1", snapshot.toString()).apply()
     }
 
     private fun collectBackgroundForecasts(
@@ -312,66 +358,73 @@ class MarketAnalysisService : Service() {
         synchronized(ForecastJournalLock) {
             val journal = readJournal(prefs)
             var changed = false
-
             for (i in 0 until journal.length()) {
                 val item = journal.optJSONObject(i) ?: continue
-                if (item.optBoolean("evaluated", false) ||
-                    item.optString("symbol") != symbol) continue
-
+                if (item.optBoolean("evaluated", false) || item.optString("symbol") != symbol) continue
                 val index = item.optInt("horizonIndex", -1)
                 if (index !in 0..4) continue
-                val timeframe = FORECAST_TIMEFRAMES[index]
-                val intervalMillis = FORECAST_INTERVALS[index]
+                val interval = FORECAST_INTERVALS[index]
                 val createdAt = item.optLong("createdAt", 0L)
                 val expiryAt = item.optLong("expiryAt", Long.MAX_VALUE)
                 if (createdAt <= 0L || now < expiryAt) continue
-
                 val low = item.optDouble("zoneLow", item.optDouble("level", 0.0))
                 val high = item.optDouble("zoneHigh", item.optDouble("level", 0.0))
                 if (low <= 0.0 || high < low) continue
-
-                val history = histories[timeframe]?.sortedBy { it.time } ?: continue
-                val deadlineBar = history.firstOrNull {
-                    it.time >= createdAt &&
-                        it.time + intervalMillis >= expiryAt &&
-                        it.time + intervalMillis <= now
+                val history = histories[FORECAST_TIMEFRAMES[index]]?.sortedBy { it.time } ?: continue
+                val deadline = history.firstOrNull {
+                    it.time >= createdAt && it.time + interval >= expiryAt && it.time + interval <= now
                 } ?: continue
-
-                val evaluationCutoff = deadlineBar.time + intervalMillis
+                val cutoff = deadline.time + interval
                 val window = history.filter {
-                    it.time >= createdAt &&
-                        it.time + intervalMillis <= evaluationCutoff &&
-                        it.time + intervalMillis <= now
+                    it.time >= createdAt && it.time + interval <= cutoff && it.time + interval <= now
                 }
                 if (window.isEmpty()) continue
 
                 val support = item.optBoolean("support", false)
-                var outcome: Boolean? = null
-                var outcomeReason = "no_threshold_reached"
-                for (bar in window) {
-                    val broke = if (support) bar.low <= low * 0.9985
-                        else bar.high >= high * 1.0015
-                    val bounced = if (support) bar.high >= high * 1.003
-                        else bar.low <= low * 0.997
-                    // OHLC cannot reveal which threshold came first in one candle.
-                    if (broke && bounced) {
-                        outcome = null
-                        outcomeReason = "ambiguous_same_candle"
+                val breakBoundary = if (support) low * 0.9985 else high * 1.0015
+                val continuationBoundary = if (support) low * 0.9955 else high * 1.0045
+                val reentryBoundary = if (support) low * 1.0005 else high * 0.9995
+                var confirmationIndex = -1
+                for (j in 0 until window.lastIndex) {
+                    val first = if (support) window[j].close <= breakBoundary
+                        else window[j].close >= breakBoundary
+                    val second = if (support) window[j + 1].close <= breakBoundary
+                        else window[j + 1].close >= breakBoundary
+                    if (first && second) {
+                        confirmationIndex = j + 1
                         break
                     }
-                    if (broke || bounced) {
-                        outcome = broke
-                        outcomeReason = if (broke) "break_first_event" else "bounce_first_event"
-                        break
+                }
+
+                var outcome: Boolean? = null
+                var reason = "no_confirmed_break"
+                if (confirmationIndex >= 0) {
+                    outcome = false
+                    reason = "confirmed_break_no_follow_through"
+                    for (j in confirmationIndex + 1 until window.size) {
+                        val continued = if (support) window[j].low <= continuationBoundary
+                            else window[j].high >= continuationBoundary
+                        val reentered = if (support) window[j].close >= reentryBoundary
+                            else window[j].close <= reentryBoundary
+                        if (continued) {
+                            outcome = true
+                            reason = "confirmed_break_continued"
+                            break
+                        }
+                        if (reentered) {
+                            outcome = false
+                            reason = "confirmed_break_failed_reentry"
+                            break
+                        }
                     }
                 }
 
                 item.put("evaluated", true)
                 item.put("evaluatedAt", now)
                 item.put("outcomeBreak", outcome ?: JSONObject.NULL)
-                item.put("outcomeReason", outcomeReason)
+                item.put("outcomeReason", reason)
                 item.put("outcomePrice", window.last().close)
-                item.put("evaluationMethod", "closed_ohlc_first_event")
+                item.put("evaluationMethod", "two_closed_candles_then_continuation")
                 item.put("evaluatedBy", "background_service")
                 changed = true
             }
