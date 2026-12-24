@@ -4113,9 +4113,9 @@ class MainActivity : Activity() {
             var didConfirmBreak = false
             if (didReach) {
                 for (j in 0 until future.lastIndex) {
-                    val first = if (isSupportLevel) future[j].close <= breakBoundary
+                    val first = if (isSupport) future[j].close <= breakBoundary
                         else future[j].close >= breakBoundary
-                    val second = if (isSupportLevel) future[j + 1].close <= breakBoundary
+                    val second = if (isSupport) future[j + 1].close <= breakBoundary
                         else future[j + 1].close >= breakBoundary
                     if (first && second) {
                         didConfirmBreak = true
