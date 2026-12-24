@@ -601,7 +601,7 @@ class MarketAnalysisService : Service() {
     companion object {
         private const val CHANNEL_ID = "btc_market_background_v1"
         private const val NOTIFICATION_ID = 7340
-        private const val JOURNAL_KEY = "forecast_learning_v2"
+        private const val JOURNAL_KEY = "forecast_learning_v3"
         private const val SNAPSHOT_KEY = "forecast_latest_snapshot_v1"
         private const val REACH_JOURNAL_KEY = "forecast_reach_learning_v1"
         private const val REACH_SNAPSHOT_KEY = "forecast_reach_latest_v1"
