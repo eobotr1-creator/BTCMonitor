@@ -200,9 +200,16 @@ class MarketAnalysisService : Service() {
                 val horizonIndex = snapshot.optInt("horizonIndex", -1)
                 if (name !in LEVEL_NAMES || horizonIndex !in 0..4) continue
                 val horizon = HORIZONS[horizonIndex]
-                val throttle = (horizon / 3L).coerceAtLeast(MIN_RECORD_INTERVAL_MS)
+                val hasPendingSameForecast = (0 until journal.length()).any { index ->
+                    val item = journal.optJSONObject(index) ?: return@any false
+                    !item.optBoolean("evaluated", false) &&
+                        item.optString("symbol") == symbol &&
+                        item.optString("name") == name &&
+                        item.optInt("horizonIndex", -1) == horizonIndex
+                }
+                if (hasPendingSameForecast) continue
                 val lastRecordedAt = snapshot.optLong("lastRecordedAt", 0L)
-                if (now - lastRecordedAt < throttle) continue
+                if (now - lastRecordedAt < horizon) continue
 
                 val level = snapshot.optDouble("level", 0.0)
                 val low = snapshot.optDouble("zoneLow", level)
@@ -427,6 +434,11 @@ class MarketAnalysisService : Service() {
                             else window[j].high >= continuationBoundary
                         val reentered = if (support) window[j].close >= reentryBoundary
                             else window[j].close <= reentryBoundary
+                        if (continued && reentered) {
+                            outcome = null
+                            reason = "ambiguous_same_candle"
+                            break
+                        }
                         if (continued) {
                             outcome = true
                             reason = "confirmed_break_continued"
@@ -479,8 +491,8 @@ class MarketAnalysisService : Service() {
                         count++
                     }
                     val correction = if (count < MIN_CALIBRATION_SAMPLES) 0.0 else {
-                        val confidence = count.toDouble() / (count + 20.0)
-                        ((residualSum / count) * confidence).coerceIn(-12.0, 12.0)
+                        val confidence = count.toDouble() / (count + 40.0)
+                        ((residualSum / count) * confidence).coerceIn(-8.0, 8.0)
                     }
                     calibration.put("$symbol:$name:$horizonIndex", JSONObject().apply {
                         put("count", count)
@@ -622,13 +634,13 @@ class MarketAnalysisService : Service() {
     companion object {
         private const val CHANNEL_ID = "btc_market_background_v1"
         private const val NOTIFICATION_ID = 7340
-        private const val JOURNAL_KEY = "forecast_learning_v3"
+        private const val JOURNAL_KEY = "forecast_learning_v4"
         private const val SNAPSHOT_KEY = "forecast_latest_snapshot_v1"
         private const val REACH_JOURNAL_KEY = "forecast_reach_learning_v2"
         private const val REACH_SNAPSHOT_KEY = "forecast_reach_latest_v1"
-        private const val CALIBRATION_KEY = "forecast_calibration_v1"
+        private const val CALIBRATION_KEY = "forecast_calibration_v2"
         private const val MAX_JOURNAL_ITEMS = 5_000
-        private const val MIN_CALIBRATION_SAMPLES = 8
+        private const val MIN_CALIBRATION_SAMPLES = 30
         private const val CYCLE_INTERVAL_MS = 60_000L
         private const val SNAPSHOT_MAX_AGE_MS = 2L * 60L * 60L * 1000L
         private const val MIN_RECORD_INTERVAL_MS = 5L * 60L * 1000L
