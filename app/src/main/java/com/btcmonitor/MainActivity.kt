@@ -232,7 +232,8 @@ class MainActivity : Activity() {
     // v3 stores conditional confirmed-break continuation outcomes only.
     // Keep it separate from v2 so old break-vs-bounce labels cannot contaminate learning.
     private val forecastLearningKey = "forecast_learning_v3"
-    private val reachLearningKey = "forecast_reach_learning_v1"
+    // v2 learns level touch AND confirmed break; v1 touch-only outcomes are incompatible.
+    private val reachLearningKey = "forecast_reach_learning_v2"
     private val forecastRecordThrottle = ConcurrentHashMap<String, Long>()
     private val forecastHorizonMillis = listOf(
         15L * 60_000L, 60L * 60_000L, 4L * 60L * 60_000L,
@@ -4098,19 +4099,36 @@ class MainActivity : Activity() {
 
         val low = zoneLow?.takeIf { it > 0.0 } ?: level
         val high = zoneHigh?.takeIf { it >= low } ?: level
-        var reached = 0
+        // A successful reach forecast requires both: price trades into the zone,
+        // then two consecutive CLOSED candles confirm a break beyond its far edge.
+        var reachedAndBroken = 0
         var samples = 0
+        val isSupportLevel = price > high
+        val breakBoundary = if (isSupportLevel) low * 0.9985 else high * 1.0015
         val stride = max(1, barsAhead / 5)
         var i = 2
         while (i + barsAhead < history.size) {
             val future = history.subList(i + 1, i + barsAhead + 1)
             val didReach = future.any { it.low <= high && it.high >= low }
-            if (didReach) reached++
+            var didConfirmBreak = false
+            if (didReach) {
+                for (j in 0 until future.lastIndex) {
+                    val first = if (isSupportLevel) future[j].close <= breakBoundary
+                        else future[j].close >= breakBoundary
+                    val second = if (isSupportLevel) future[j + 1].close <= breakBoundary
+                        else future[j + 1].close >= breakBoundary
+                    if (first && second) {
+                        didConfirmBreak = true
+                        break
+                    }
+                }
+            }
+            if (didReach && didConfirmBreak) reachedAndBroken++
             samples++
             i += stride
         }
         if (samples < 5) return null
-        val historicalRate = reached.toDouble() / samples.toDouble() * 100.0
+        val historicalRate = reachedAndBroken.toDouble() / samples.toDouble() * 100.0
 
         val volatilityBars = history.takeLast(min(30, history.size))
         val volatility = volatilityBars.zipWithNext().mapNotNull { (a, b) ->
@@ -4130,7 +4148,9 @@ class MainActivity : Activity() {
             historicalRate * sampleConfidence
         val strengthAdjustment = (((levelStrength ?: 50) - 50) * 0.08).coerceIn(-4.0, 4.0)
         val adjusted = 50.0 + (empirical - 50.0 + strengthAdjustment) * proximity
-        return if (distance == 0.0) 99.0 else adjusted.coerceIn(1.0, 99.0)
+        // Entering/touching the zone is not itself a 99% breakout forecast.
+        // Keep the value empirical and calibrated even when current price is in the zone.
+        return adjusted.coerceIn(1.0, 99.0)
     }
 
     private fun calculateDirectionalProbability(
