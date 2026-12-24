@@ -1949,7 +1949,7 @@ class MainActivity : Activity() {
                 samples.put(JSONArray().put(time).put(value))
             }
             editor.putInt("lamp_break_side_v1", lampPinnedSide)
-                .putFloat("lamp_break_level_v1", lampPinnedLevel.toFloat())
+                .putString("lamp_break_level_v1", lampPinnedLevel.toString())
                 .putString("lamp_break_name_v1", lampPinnedName)
                 .putString("lamp_break_symbol_v1", lampPinnedSymbol)
                 .putLong("lamp_break_started_v1", lampBandStartedAt)
@@ -1963,7 +1963,7 @@ class MainActivity : Activity() {
         lampStateRestored = true
         val savedSymbol = preferences.getString("lamp_break_symbol_v1", "") ?: ""
         val savedSide = preferences.getInt("lamp_break_side_v1", 0)
-        val savedLevel = preferences.getFloat("lamp_break_level_v1", 0f).toDouble()
+        val savedLevel = (preferences.getString("lamp_break_level_v1", "0") ?: "0").toDoubleOrNull() ?: 0.0
         if (savedSymbol != selectedSymbol || savedSide == 0 || savedLevel <= 0.0) {
             lampPinnedSide = 0
             lampPinnedLevel = 0.0
