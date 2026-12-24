@@ -4082,6 +4082,7 @@ class MainActivity : Activity() {
     // корректируют перенос исторической частоты на текущую рыночную ситуацию.
     private fun calculateReachProbability(
         levelPrice: Double?,
+        isSupport: Boolean,
         horizonIndex: Int,
         levelStrength: Int?,
         zoneLow: Double?,
@@ -4103,8 +4104,7 @@ class MainActivity : Activity() {
         // then two consecutive CLOSED candles confirm a break beyond its far edge.
         var reachedAndBroken = 0
         var samples = 0
-        val isSupportLevel = price > high
-        val breakBoundary = if (isSupportLevel) low * 0.9985 else high * 1.0015
+        val breakBoundary = if (isSupport) low * 0.9985 else high * 1.0015
         val stride = max(1, barsAhead / 5)
         var i = 2
         while (i + barsAhead < history.size) {
@@ -4365,7 +4365,7 @@ class MainActivity : Activity() {
                 )
                 val probability = rawProbability?.let { calibratedProbability(it, index, name) }
                 val rawReachProbability = calculateReachProbability(
-                    levelPrice, index, levelStrengths[name], zone.first, zone.second
+                    levelPrice, support, index, levelStrengths[name], zone.first, zone.second
                 )
                 val reachProbability = rawReachProbability?.let {
                     calibratedReachProbability(it, index, name)
