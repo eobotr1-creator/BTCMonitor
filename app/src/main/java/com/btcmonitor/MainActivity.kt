@@ -1929,7 +1929,70 @@ class MainActivity : Activity() {
     // 3/4 — красный постоянно/мигает.
     private var lampBandKey = ""
     private var lampBandStartedAt = 0L
+    private var lampPinnedSide = 0
+    private var lampPinnedLevel = 0.0
+    private var lampPinnedName = ""
+    private var lampPinnedSymbol = ""
+    private var lampStateRestored = false
     private val lampPriceSamples = mutableListOf<Pair<Long, Double>>()
+
+    // Keep confirmation anchored to the exact price that was first broken.
+    private fun persistLampBreakState() {
+        val editor = preferences.edit()
+        if (lampPinnedSide == 0 || lampPinnedLevel <= 0.0) {
+            editor.remove("lamp_break_side_v1").remove("lamp_break_level_v1")
+                .remove("lamp_break_name_v1").remove("lamp_break_symbol_v1")
+                .remove("lamp_break_started_v1").remove("lamp_break_samples_v1")
+        } else {
+            val samples = JSONArray()
+            lampPriceSamples.forEach { (time, value) ->
+                samples.put(JSONArray().put(time).put(value))
+            }
+            editor.putInt("lamp_break_side_v1", lampPinnedSide)
+                .putFloat("lamp_break_level_v1", lampPinnedLevel.toFloat())
+                .putString("lamp_break_name_v1", lampPinnedName)
+                .putString("lamp_break_symbol_v1", lampPinnedSymbol)
+                .putLong("lamp_break_started_v1", lampBandStartedAt)
+                .putString("lamp_break_samples_v1", samples.toString())
+        }
+        editor.apply()
+    }
+
+    private fun restoreLampBreakState() {
+        if (lampStateRestored) return
+        lampStateRestored = true
+        val savedSymbol = preferences.getString("lamp_break_symbol_v1", "") ?: ""
+        val savedSide = preferences.getInt("lamp_break_side_v1", 0)
+        val savedLevel = preferences.getFloat("lamp_break_level_v1", 0f).toDouble()
+        if (savedSymbol != selectedSymbol || savedSide == 0 || savedLevel <= 0.0) {
+            lampPinnedSide = 0
+            lampPinnedLevel = 0.0
+            lampPinnedName = ""
+            lampPinnedSymbol = ""
+            lampBandStartedAt = 0L
+            lampPriceSamples.clear()
+            persistLampBreakState()
+            return
+        }
+        lampPinnedSide = savedSide
+        lampPinnedLevel = savedLevel
+        lampPinnedName = preferences.getString("lamp_break_name_v1", "") ?: ""
+        lampPinnedSymbol = savedSymbol
+        lampBandStartedAt = preferences.getLong("lamp_break_started_v1", 0L)
+        lampBandKey = if (savedSide > 0) "UP:" + lampPinnedName else "DOWN:" + lampPinnedName
+        lampPriceSamples.clear()
+        val savedSamples = runCatching {
+            JSONArray(preferences.getString("lamp_break_samples_v1", "[]") ?: "[]")
+        }.getOrNull()
+        if (savedSamples != null) {
+            for (i in 0 until savedSamples.length()) {
+                val pair = savedSamples.optJSONArray(i) ?: continue
+                val time = pair.optLong(0, 0L)
+                val value = pair.optDouble(1, 0.0)
+                if (time > 0L && value > 0.0) lampPriceSamples.add(time to value)
+            }
+        }
+    }
 
     private fun setConfirmationLamp(mode: Int, status: String) {
         confirmationStatusText = status
@@ -1969,8 +2032,15 @@ class MainActivity : Activity() {
     // 15-секундных наблюдений. Часовые уровни здесь только читаются, не меняются.
     private fun evaluateUpsideConfirmation() {
         if (selectedSymbol != "BTCUSDT") {
+            lampPinnedSide = 0
+            lampPinnedLevel = 0.0
+            lampPinnedName = ""
+            lampPinnedSymbol = ""
             lampBandKey = ""
+            lampBandStartedAt = 0L
             lampPriceSamples.clear()
+            lampStateRestored = true
+            persistLampBreakState()
             setConfirmationLamp(0, "Сигнал доступен только для BTC/USDT")
             return
         }
@@ -1982,6 +2052,7 @@ class MainActivity : Activity() {
             return
         }
 
+        restoreLampBreakState()
         val now = System.currentTimeMillis()
         val oneMinute = timeframeCandles["1m"]
             ?.filter { it.time + 60_000L <= now }
@@ -2005,54 +2076,64 @@ class MainActivity : Activity() {
         }
         val buffer = max(atr * 0.12, price * 0.00015)
 
-        val rLevels = listOf("R1" to levels.r1, "R2" to levels.r2, "R3" to levels.r3)
-            .mapNotNull { (name, value) -> value?.let { name to it } }
-            .sortedBy { it.second }
-        val sLevels = listOf("S1" to levels.s1, "S2" to levels.s2, "S3" to levels.s3)
-            .mapNotNull { (name, value) -> value?.let { name to it } }
-            .sortedByDescending { it.second }
-
-        val upBand = rLevels.lastOrNull { price > it.second }
-        val downBand = sLevels.lastOrNull { price < it.second }
-
-        val side: Int
-        val levelName: String
-        val level: Double
-        val bandKey: String
-        if (upBand != null && (downBand == null ||
-                kotlin.math.abs(price - upBand.second) <= kotlin.math.abs(price - downBand.second))) {
-            side = 1
-            levelName = upBand.first
-            level = upBand.second
-            bandKey = "UP:$levelName"
-        } else if (downBand != null) {
-            side = -1
-            levelName = downBand.first
-            level = downBand.second
-            bandKey = "DOWN:$levelName"
-        } else {
-            lampBandKey = ""
-            lampBandStartedAt = 0L
-            lampPriceSamples.clear()
-            setConfirmationLamp(0, "Цена находится между ближайшими уровнями поддержки и сопротивления")
-            return
+        // A refreshed external level cannot replace the original breakout price.
+        if (lampPinnedSide != 0 && lampPinnedLevel > 0.0) {
+            val returnedInside = if (lampPinnedSide > 0) price <= lampPinnedLevel - buffer
+                else price >= lampPinnedLevel + buffer
+            if (returnedInside) {
+                lampPinnedSide = 0
+                lampPinnedLevel = 0.0
+                lampPinnedName = ""
+                lampPinnedSymbol = ""
+                lampBandKey = ""
+                lampBandStartedAt = 0L
+                lampPriceSamples.clear()
+                persistLampBreakState()
+            }
         }
 
-        // Вход в новый диапазон или пробой следующего уровня запускает новый отсчёт.
-        if (bandKey != lampBandKey) {
-            lampBandKey = bandKey
+        // Only a genuine return across the pinned level clears the tracked event.
+        if (lampPinnedSide == 0) {
+            val rLevels = listOf("R1" to levels.r1, "R2" to levels.r2, "R3" to levels.r3)
+                .mapNotNull { (name, value) -> value?.let { name to it } }
+                .sortedBy { it.second }
+            val sLevels = listOf("S1" to levels.s1, "S2" to levels.s2, "S3" to levels.s3)
+                .mapNotNull { (name, value) -> value?.let { name to it } }
+                .sortedByDescending { it.second }
+            val upBand = rLevels.lastOrNull { price > it.second }
+            val downBand = sLevels.lastOrNull { price < it.second }
+            val selected = if (upBand != null && (downBand == null ||
+                    kotlin.math.abs(price - upBand.second) <= kotlin.math.abs(price - downBand.second))) {
+                1 to upBand
+            } else if (downBand != null) {
+                -1 to downBand
+            } else null
+
+            if (selected == null) {
+                lampBandKey = ""
+                lampBandStartedAt = 0L
+                lampPriceSamples.clear()
+                persistLampBreakState()
+                setConfirmationLamp(0, "Цена находится между ближайшими уровнями поддержки и сопротивления")
+                return
+            }
+            lampPinnedSide = selected.first
+            lampPinnedName = selected.second.first
+            lampPinnedLevel = selected.second.second
+            lampPinnedSymbol = selectedSymbol
+            lampBandKey = if (lampPinnedSide > 0) "UP:" + lampPinnedName else "DOWN:" + lampPinnedName
             lampBandStartedAt = now
             lampPriceSamples.clear()
         }
+
         lampPriceSamples.add(now to price)
         lampPriceSamples.removeAll { now - it.first > 15L * 60_000L }
-
         val sampleCount = lampPriceSamples.size
         val elapsed = now - lampBandStartedAt
         val requiredSamples = (holdMillis / 15_000L * 0.75).toInt().coerceAtLeast(8)
-        val threshold = if (side > 0) level + buffer else level - buffer
+        val threshold = if (lampPinnedSide > 0) lampPinnedLevel + buffer else lampPinnedLevel - buffer
         val beyondSamples = lampPriceSamples.count { (_, samplePrice) ->
-            if (side > 0) samplePrice > threshold else samplePrice < threshold
+            if (lampPinnedSide > 0) samplePrice > threshold else samplePrice < threshold
         }
         val stableRatio = if (sampleCount == 0) 0.0 else beyondSamples.toDouble() / sampleCount
 
@@ -2060,12 +2141,13 @@ class MainActivity : Activity() {
         val lastPart = lampPriceSamples.takeLast((sampleCount / 3).coerceAtLeast(1))
         val firstAverage = firstPart.map { it.second }.average()
         val lastAverage = lastPart.map { it.second }.average()
-        val directionalMove = if (side > 0) lastAverage - firstAverage else firstAverage - lastAverage
+        val directionalMove = if (lampPinnedSide > 0) lastAverage - firstAverage
+            else firstAverage - lastAverage
         val momentumConfirmed = directionalMove >= max(atr * 0.08, price * 0.00008)
 
         val recentWindow = lampPriceSamples.filter { now - it.first <= holdMillis * 2L / 3L }
-        val latestStillBeyond = if (side > 0) price > threshold else price < threshold
-        val pullbackOk = if (side > 0) {
+        val latestStillBeyond = if (lampPinnedSide > 0) price > threshold else price < threshold
+        val pullbackOk = if (lampPinnedSide > 0) {
             val recentHigh = recentWindow.maxOfOrNull { it.second } ?: price
             price >= recentHigh - atr * 0.65
         } else {
@@ -2081,17 +2163,19 @@ class MainActivity : Activity() {
             pullbackOk
 
         val holdMinutes = holdMillis / 60_000L
-        val rangeText = if (side > 0) "выше $levelName" else "ниже $levelName"
-        val directionText = if (side > 0) "роста" else "снижения"
+        val rangeText = if (lampPinnedSide > 0) "выше " + lampPinnedName else "ниже " + lampPinnedName
+        val directionText = if (lampPinnedSide > 0) "роста" else "снижения"
         val status = if (confirmed) {
             "Закрепление $rangeText подтверждено: удержание 80%+, импульс $directionText; окно $holdMinutes мин"
         } else {
-            "Пробой $rangeText; проверка закрепления $holdMinutes мин, удержание ${(stableRatio * 100).toInt()}%"
+            "Пробой $rangeText; проверка закрепления $holdMinutes мин, удержание " +
+                (stableRatio * 100).toInt() + "%"
         }
+        persistLampBreakState()
         setConfirmationLamp(
             when {
-                side > 0 && confirmed -> 2
-                side > 0 -> 1
+                lampPinnedSide > 0 && confirmed -> 2
+                lampPinnedSide > 0 -> 1
                 confirmed -> 4
                 else -> 3
             },
