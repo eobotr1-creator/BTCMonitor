@@ -229,9 +229,9 @@ class MainActivity : Activity() {
     )
 
     // Persistent forecast journal and horizon-specific outcome calibration.
-    // v2 uses closed-candle first-event outcomes; do not mix old end-price labels.
-    // The v1 journal remains stored on-device but is no longer used for calibration.
-    private val forecastLearningKey = "forecast_learning_v2"
+    // v3 stores conditional confirmed-break continuation outcomes only.
+    // Keep it separate from v2 so old break-vs-bounce labels cannot contaminate learning.
+    private val forecastLearningKey = "forecast_learning_v3"
     private val reachLearningKey = "forecast_reach_learning_v1"
     private val forecastRecordThrottle = ConcurrentHashMap<String, Long>()
     private val forecastHorizonMillis = listOf(
