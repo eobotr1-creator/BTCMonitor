@@ -3983,6 +3983,7 @@ class MainActivity : Activity() {
                 item.optString("symbol") != selectedSymbol ||
                 item.optInt("horizonIndex", -1) != horizonIndex ||
                 item.optString("name") != levelName ||
+                item.optString("evaluationMethod") != "zone_touch_only_breakout_recorded_separately" ||
                 item.isNull("outcomeReached")) continue
             val predicted = item.optDouble("probability", Double.NaN)
             if (!predicted.isFinite()) continue
@@ -4095,7 +4096,8 @@ class MainActivity : Activity() {
                     if (item.optString("symbol") != selectedSymbol ||
                         item.optInt("horizonIndex", -1) != index ||
                         item.optString("name") != levelName ||
-                        !item.optBoolean("evaluated", false)) continue
+                        !item.optBoolean("evaluated", false) ||
+                        item.optString("evaluationMethod") != "zone_touch_only_breakout_recorded_separately") continue
                     if (item.isNull("outcomeReached")) {
                         reachNeutral++
                         continue
