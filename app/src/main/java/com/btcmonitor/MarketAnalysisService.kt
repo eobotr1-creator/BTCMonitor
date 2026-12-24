@@ -298,10 +298,9 @@ class MarketAnalysisService : Service() {
         prefs: android.content.SharedPreferences,
         journal: JSONArray
     ) {
-        val trimmed = JSONArray()
-        val start = (journal.length() - MAX_JOURNAL_ITEMS).coerceAtLeast(0)
-        for (i in start until journal.length()) journal.optJSONObject(i)?.let { trimmed.put(it) }
-        prefs.edit().putString(REACH_JOURNAL_KEY, trimmed.toString()).apply()
+        prefs.edit()
+            .putString(REACH_JOURNAL_KEY, trimJournalPreservingPending(journal).toString())
+            .apply()
     }
 
     private fun evaluateExpiredForecasts(
@@ -426,16 +425,33 @@ class MarketAnalysisService : Service() {
             JSONArray(prefs.getString(JOURNAL_KEY, "[]") ?: "[]")
         } catch (_: Exception) { JSONArray() }
 
+    // Never discard pending forecasts: 24h/48h records must survive
+    // until their deadline candle is available. Keep the newest 5,000
+    // completed records so calibration does not appear to reset.
+    private fun trimJournalPreservingPending(journal: JSONArray): JSONArray {
+        val completedIndices = (0 until journal.length()).filter { index ->
+            journal.optJSONObject(index)?.optBoolean("evaluated", false) == true
+        }
+        val firstCompletedToKeep = completedIndices
+            .dropLast(5_000)
+            .lastOrNull()?.plus(1) ?: 0
+        val trimmed = JSONArray()
+        for (i in 0 until journal.length()) {
+            val item = journal.optJSONObject(i) ?: continue
+            if (!item.optBoolean("evaluated", false) || i >= firstCompletedToKeep) {
+                trimmed.put(item)
+            }
+        }
+        return trimmed
+    }
+
     private fun saveJournal(
         prefs: android.content.SharedPreferences,
         journal: JSONArray
     ) {
-        val trimmed = JSONArray()
-        val start = (journal.length() - MAX_JOURNAL_ITEMS).coerceAtLeast(0)
-        for (i in start until journal.length()) {
-            journal.optJSONObject(i)?.let { trimmed.put(it) }
-        }
-        prefs.edit().putString(JOURNAL_KEY, trimmed.toString()).apply()
+        prefs.edit()
+            .putString(JOURNAL_KEY, trimJournalPreservingPending(journal).toString())
+            .apply()
     }
 
     private fun fetchJson(url: String): JSONObject? {
@@ -537,7 +553,7 @@ class MarketAnalysisService : Service() {
         private const val REACH_JOURNAL_KEY = "forecast_reach_learning_v1"
         private const val REACH_SNAPSHOT_KEY = "forecast_reach_latest_v1"
         private const val CALIBRATION_KEY = "forecast_calibration_v1"
-        private const val MAX_JOURNAL_ITEMS = 600
+        private const val MAX_JOURNAL_ITEMS = 5_000
         private const val MIN_CALIBRATION_SAMPLES = 8
         private const val CYCLE_INTERVAL_MS = 60_000L
         private const val SNAPSHOT_MAX_AGE_MS = 2L * 60L * 60L * 1000L
