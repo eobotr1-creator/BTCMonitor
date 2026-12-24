@@ -228,10 +228,9 @@ class MainActivity : Activity() {
         60_000L, 5L * 60_000L, 15L * 60_000L, 60L * 60_000L, 60L * 60_000L
     )
 
-    // Persistent forecast journal and horizon-specific outcome calibration.
-    // v3 stores conditional confirmed-break continuation outcomes only.
-    // Keep it separate from v2 so old break-vs-bounce labels cannot contaminate learning.
-    private val forecastLearningKey = "forecast_learning_v3"
+    // v4 starts a clean journal: v3 contained overlapping forecast windows.
+    // Only non-overlapping, conditional confirmed-break continuation events train this model.
+    private val forecastLearningKey = "forecast_learning_v4"
     // v2 learns level touch AND confirmed break; v1 touch-only outcomes are incompatible.
     private val reachLearningKey = "forecast_reach_learning_v2"
     private val forecastRecordThrottle = ConcurrentHashMap<String, Long>()
@@ -3858,6 +3857,11 @@ class MainActivity : Activity() {
                             else window[j].high >= continuationBoundary
                         val reentered = if (support) window[j].close >= reentryBoundary
                             else window[j].close <= reentryBoundary
+                        if (continued && reentered) {
+                            outcome = null
+                            outcomeReason = "ambiguous_same_candle"
+                            break
+                        }
                         if (continued) {
                             outcome = true
                             outcomeReason = "confirmed_break_continued"
@@ -3883,12 +3887,12 @@ class MainActivity : Activity() {
         }
     }
 
-    // Independent calibration for each exact level (S1/S2/S3/R1/R2/R3)
-    // and forecast horizon. Neutral outcomes are excluded from the sample.
+    // Calibration is isolated by exact level and horizon. It uses only resolved,
+    // non-neutral outcomes and prefers forecasts whose original probability was
+    // close to the current score. A larger sample is required before it can adjust.
     private fun calibratedProbability(raw: Double, horizonIndex: Int, levelName: String): Double {
         val journal = readForecastJournal()
-        var count = 0
-        var residualSum = 0.0
+        val observations = mutableListOf<Pair<Double, Double>>()
         val support = levelName.startsWith("S")
         for (i in 0 until journal.length()) {
             val item = journal.optJSONObject(i) ?: continue
@@ -3899,13 +3903,16 @@ class MainActivity : Activity() {
                 item.optBoolean("support", false) != support ||
                 item.isNull("outcomeBreak")) continue
             val predicted = item.optDouble("probability", Double.NaN)
-            if (!predicted.isFinite()) continue
-            residualSum += (if (item.optBoolean("outcomeBreak")) 100.0 else 0.0) - predicted
-            count++
+            if (!predicted.isFinite() || predicted !in 0.0..100.0) continue
+            val actual = if (item.optBoolean("outcomeBreak")) 100.0 else 0.0
+            observations += predicted to actual
         }
-        if (count < 8) return raw.coerceIn(1.0, 99.0)
-        val confidence = count.toDouble() / (count + 20.0)
-        val correction = ((residualSum / count) * confidence).coerceIn(-12.0, 12.0)
+        val local = observations.filter { abs(it.first - raw) <= 10.0 }
+        val calibrationSet = if (local.size >= 30) local else observations
+        if (calibrationSet.size < 30) return raw.coerceIn(1.0, 99.0)
+        val meanResidual = calibrationSet.map { it.second - it.first }.average()
+        val confidence = calibrationSet.size.toDouble() / (calibrationSet.size + 40.0)
+        val correction = (meanResidual * confidence).coerceIn(-8.0, 8.0)
         return (raw + correction).coerceIn(1.0, 99.0)
     }
 
@@ -3943,14 +3950,24 @@ class MainActivity : Activity() {
             })
             preferences.edit().putString("forecast_latest_snapshot_v1", snapshots.toString()).apply()
 
-            val throttle = (horizon / 3L).coerceAtLeast(5L * 60_000L)
+            val journal = readForecastJournal()
+            val hasPendingSameForecast = (0 until journal.length()).any { index ->
+                val item = journal.optJSONObject(index) ?: return@any false
+                !item.optBoolean("evaluated", false) &&
+                    item.optString("symbol") == selectedSymbol &&
+                    item.optString("name") == name &&
+                    item.optInt("horizonIndex", -1) == horizonIndex
+            }
+            if (hasPendingSameForecast) return
+
+            // One forecast window per level/horizon at a time; do not train on
+            // overlapping copies of essentially the same market episode.
             val lastRecordedAt = previous?.optLong("lastRecordedAt", 0L) ?: 0L
-            if (now - lastRecordedAt < throttle) return
+            if (now - lastRecordedAt < horizon) return
             forecastRecordThrottle[key] = now
             snapshots.optJSONObject(key)?.put("lastRecordedAt", now)
             preferences.edit().putString("forecast_latest_snapshot_v1", snapshots.toString()).apply()
 
-            val journal = readForecastJournal()
             journal.put(JSONObject().apply {
                 put("symbol", selectedSymbol)
                 put("name", name)
@@ -4074,8 +4091,8 @@ class MainActivity : Activity() {
                 }
                 val accuracy = if (total > 0) "точность " + (correct * 100 / total) + "%"
                     else "точность —"
-                val learningStatus = if (total >= 8) "коррекция активна"
-                    else "до коррекции " + (8 - total)
+                val learningStatus = if (total >= 30) "калибровка активна"
+                    else "до калибровки " + (30 - total)
                 lines += "$levelName: проверено $total, $accuracy, нейтральных $neutral " +
                     "(без касания $noThreshold, неоднозначных $ambiguous, старых $legacyNeutral), $learningStatus"
             }
@@ -4107,8 +4124,8 @@ class MainActivity : Activity() {
             "Самопроверка прогнозов (журнал хранится на телефоне):\n" +
             lines.joinToString("\n") + "\nОжидают проверки: " + pending + ".\n" +
             "Ожидают по горизонтам: " + pendingByHorizon.joinToString(", ") + ".\n" +
-            "Коррекция независимая для каждого из 6 уровней на каждом из 5 горизонтов; " +
-            "включается после 8 завершённых не нейтральных событий."
+            "Калибровка независимая для каждого из 6 уровней на каждом из 5 горизонтов; " +
+            "включается после 30 завершённых не нейтральных событий. Перекрывающиеся окна не записываются."
     }
 
     private fun calculateOrderBookBreakPressure(
@@ -4296,27 +4313,38 @@ class MainActivity : Activity() {
                 }
             }
             if (confirmationIndex >= 0) {
-                var outcome = false
+                var outcome: Boolean? = false
                 for (j in confirmationIndex + 1..min(history.lastIndex, i + barsAhead)) {
                     val continued = if (isSupport) history[j].low <= continuationBoundary
                         else history[j].high >= continuationBoundary
                     val reentered = if (isSupport) history[j].close >= reentryBoundary
                         else history[j].close <= reentryBoundary
+                    if (continued && reentered) {
+                        outcome = null
+                        break
+                    }
                     if (continued) {
                         outcome = true
                         break
                     }
-                    if (reentered) break
+                    if (reentered) {
+                        outcome = false
+                        break
+                    }
                 }
-                val volumeWeight = if (touch.volume > 0.0 && averageVolume > 0.0)
-                    (touch.volume / averageVolume).coerceIn(0.5, 2.5) else 1.0
-                val recencyWeight = (0.5 + 0.5 * i.toDouble() / history.lastIndex).coerceIn(0.5, 1.0)
-                val weight = volumeWeight * recencyWeight
-                if (outcome) weightedContinuations += weight
-                totalWeight += weight
-                samples++
+                if (outcome != null) {
+                    val volumeWeight = if (touch.volume > 0.0 && averageVolume > 0.0)
+                        (touch.volume / averageVolume).coerceIn(0.5, 2.5) else 1.0
+                    val recencyWeight = (0.5 + 0.5 * i.toDouble() / history.lastIndex).coerceIn(0.5, 1.0)
+                    val weight = volumeWeight * recencyWeight
+                    if (outcome == true) weightedContinuations += weight
+                    totalWeight += weight
+                    samples++
+                }
             }
-            i += stride
+            // A touch starts one event window. Skip its full horizon so repeated
+            // candles from the same level interaction cannot inflate sample count.
+            i += max(stride, barsAhead)
         }
 
         val historicalRate = if (samples > 0 && totalWeight > 0.0)
